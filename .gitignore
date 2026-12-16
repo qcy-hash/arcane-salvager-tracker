@@ -1,4 +1,5 @@
 pro.lua
+_ref/
 *.bak
 *.zip
 .DS_Store

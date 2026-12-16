@@ -9,7 +9,7 @@ local function GetAddonVersion()
     elseif GetAddOnMetadata then
         ver = GetAddOnMetadata(ADDON_NAME, "Version")
     end
-    return (type(ver) == "string" and ver ~= "") and ver or "3.1.3"
+    return (type(ver) == "string" and ver ~= "") and ver or "4.0"
 end
 
 local ADDON_VERSION = GetAddonVersion()
@@ -122,6 +122,12 @@ local function EnsureDB()
     SalvagerTrackerDB.rollingAvg = SalvagerTrackerDB.rollingAvg or {}
     SalvagerTrackerDB.priceHistory = SalvagerTrackerDB.priceHistory or {}
     SalvagerTrackerDB.bankCache = SalvagerTrackerDB.bankCache or {}
+    if type(SalvagerTrackerDB.ahMatPrices) ~= "table" then
+        SalvagerTrackerDB.ahMatPrices = { items = {}, lastScan = 0 }
+    end
+    if type(SalvagerTrackerDB.ahMatPrices.items) ~= "table" then
+        SalvagerTrackerDB.ahMatPrices.items = {}
+    end
 end
 
 local isBankOpen = false
@@ -301,8 +307,28 @@ local function StripRandomSuffix(name)
     return (name:gsub("%s+of%s+.*$", "")):lower()
 end
 
+local AH_MAT_FRESH_TTL = 24 * 3600
+
+local function GetScannedMatPrice(itemID)
+    if not itemID or type(SalvagerTrackerDB) ~= "table" then return 0 end
+    local ahData = SalvagerTrackerDB.ahMatPrices
+    if type(ahData) ~= "table" or type(ahData.items) ~= "table" then return 0 end
+    local rec = ahData.items[itemID]
+    if type(rec) == "table" and type(rec.price) == "number" and rec.price > 0
+        and type(rec.t) == "number" and (time() - rec.t) < AH_MAT_FRESH_TTL then
+        return math.floor(rec.price)
+    end
+    return 0
+end
+
 local function GetRawItemPrice(itemID)
     if not itemID then return 0 end
+
+    local scanned = GetScannedMatPrice(itemID)
+    if scanned > 0 then
+        activePriceSource = "AH Mat Scan"
+        return scanned
+    end
 
     if Auctionator and Auctionator.API and Auctionator.API.v1 and Auctionator.API.v1.GetAuctionPriceByItemID then
         local price = Auctionator.API.v1.GetAuctionPriceByItemID(ADDON_NAME, itemID)
@@ -596,6 +622,59 @@ local function HasSalvagerBuff()
     return false
 end
 
+local session
+local GetSessionElapsed
+
+local function GetSalvagerBuffRemaining()
+    local function readExp(aura)
+        if type(aura) ~= "table" then return nil end
+        local exp = aura.expirationTime
+        if type(exp) == "number" and not (issecretvalue and issecretvalue(exp)) and exp > 0 then
+            return math.max(0, exp - GetTime())
+        end
+        return nil
+    end
+
+    if C_UnitAuras and C_UnitAuras.GetPlayerAuraBySpellID then
+        local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, 1283701)
+        if ok and aura then
+            local rem = readExp(aura)
+            if rem ~= nil then return rem end
+        end
+    end
+
+    for i = 1, 200 do
+        local name, expTime
+        if C_UnitAuras and C_UnitAuras.GetBuffDataByIndex then
+            local aura = C_UnitAuras.GetBuffDataByIndex("player", i)
+            if not aura then break end
+            name = aura.name
+            expTime = aura.expirationTime
+        elseif UnitBuff then
+            local n, _, _, _, _, e = UnitBuff("player", i)
+            if not n then break end
+            name = n
+            expTime = e
+        else
+            break
+        end
+        if type(name) == "string" and not (issecretvalue and issecretvalue(name)) then
+            local lower = name:lower()
+            if lower:find("boosted disenchanting", 1, true) or lower:find("arcane salvager", 1, true) then
+                if type(expTime) == "number" and not (issecretvalue and issecretvalue(expTime)) and expTime > 0 then
+                    return math.max(0, expTime - GetTime())
+                end
+                break
+            end
+        end
+    end
+
+    if HasSalvagerBuff() and session.active and session.includeSalvager and session.startTime then
+        return math.max(0, SALVAGER_DURATION - GetSessionElapsed())
+    end
+    return nil
+end
+
 local function CopyMatsTable(mats)
     local copy = {}
     if type(mats) == "table" then
@@ -625,7 +704,7 @@ end
 ------------------------------------------------------------
 -- 2. Session State, Unified FIFO Queue & Bracket Stats
 ------------------------------------------------------------
-local session = {
+session = {
     active = false,
     itemsBought = 0,
     mailSpend = 0,
@@ -685,7 +764,7 @@ local function ResetTimerOnly()
     end
 end
 
-local function GetSessionElapsed()
+GetSessionElapsed = function()
     if session.active and session.startTime then
         return GetTime() - session.startTime
     end
@@ -864,24 +943,36 @@ closeBtn:SetPoint("TOPRIGHT", -4, -4)
 
 -- Tab Buttons
 local tabSniperBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-tabSniperBtn:SetSize(130, 24)
+tabSniperBtn:SetSize(116, 24)
 tabSniperBtn:SetPoint("TOPLEFT", 16, -40)
 tabSniperBtn:SetText("Market Prices")
 
 local tabSessionBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-tabSessionBtn:SetSize(130, 24)
-tabSessionBtn:SetPoint("LEFT", tabSniperBtn, "RIGHT", 8, 0)
+tabSessionBtn:SetSize(116, 24)
+tabSessionBtn:SetPoint("LEFT", tabSniperBtn, "RIGHT", 6, 0)
 tabSessionBtn:SetText("Batch Session")
 
 local tabHistoryBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-tabHistoryBtn:SetSize(110, 24)
-tabHistoryBtn:SetPoint("LEFT", tabSessionBtn, "RIGHT", 8, 0)
+tabHistoryBtn:SetSize(78, 24)
+tabHistoryBtn:SetPoint("LEFT", tabSessionBtn, "RIGHT", 6, 0)
 tabHistoryBtn:SetText("History")
 
-local refreshBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-refreshBtn:SetSize(100, 24)
-refreshBtn:SetPoint("TOPRIGHT", -16, -40)
-refreshBtn:SetText("Refresh AH")
+local deMailBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+deMailBtn:SetSize(82, 24)
+deMailBtn:SetPoint("LEFT", tabHistoryBtn, "RIGHT", 6, 0)
+deMailBtn:SetText("DE / Mail")
+
+local scanMatsBtn = CreateFrame("Button", "SalvagerTrackerScanMatsButton", frame, "UIPanelButtonTemplate")
+scanMatsBtn:SetSize(122, 24)
+scanMatsBtn:SetPoint("TOPRIGHT", -16, -40)
+scanMatsBtn:SetText("Open AH")
+scanMatsBtn:Disable()
+
+local matScanAgeText = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+matScanAgeText:SetPoint("RIGHT", scanMatsBtn, "LEFT", -8, 0)
+matScanAgeText:SetWidth(114)
+matScanAgeText:SetJustifyH("RIGHT")
+matScanAgeText:SetText("")
 
 -- Containers
 local sniperPanel = CreateFrame("Frame", nil, frame)
@@ -1063,7 +1154,12 @@ ns.sniperFooter = sniperFooter
 ns.tabSniperBtn = tabSniperBtn
 ns.GetMaterialPrice = GetMaterialPrice
 ns.FormatSilver = FormatSilver
+ns.FormatMoney = FormatMoney
+ns.HasSalvagerBuff = HasSalvagerBuff
+ns.GetSalvagerBuffRemaining = GetSalvagerBuffRemaining
+ns.PlayAlertSound = PlayAlertSound
 ns.sniperHooks = {}
+ns.matScanHooks = {}
 
 -- Session Panel Controls
 local startBtn = CreateFrame("Button", nil, sessionPanel, "UIPanelButtonTemplate")
@@ -2666,6 +2762,10 @@ local function UpdateSniperUI(allowSpikeAlert)
     if graphUI.frame and graphUI.frame:IsShown() then
         RefreshPriceGraph()
     end
+
+    if ns and ns.UpdateMatScanUI then
+        ns.UpdateMatScanUI()
+    end
 end
 
 local function UpdateSessionUI()
@@ -2712,6 +2812,585 @@ local function UpdateSessionUI()
     UpdateBracketTableUI()
     UpdateTimerUI()
     UpdateBuffStatusUI()
+end
+
+------------------------------------------------------------
+-- 4F. Built-in Enchanting Material AH Scanner
+------------------------------------------------------------
+local matScan = {
+    scanning = false,
+    ahOpen = false,
+    done = 0,
+    total = 0,
+    found = 0,
+    misses = 0,
+    seq = 0,
+    startedAt = 0,
+    pending = {},
+    updatedIds = {},
+    queue = {},
+    busy = nil,
+    blockedAt = nil,
+    polling = false,
+}
+
+do
+    local AH = C_AuctionHouse
+    local PROBE_WAIT = 0.5
+    local RETRY_WAITS = { 1.5, 3.0, 4.5 }
+    local READY_POLL = 0.5
+    local READY_MAX = 10.0
+    local MISS_MAX = 4
+    local PRICE_SORT = (Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0
+    local MAT_SORTS = { { sortOrder = PRICE_SORT, reverseSort = false } }
+
+    local SCAN_IDS = {}
+    do
+        local seen = {}
+        local function addId(id)
+            if id and not seen[id] then
+                seen[id] = true
+                table.insert(SCAN_IDS, id)
+            end
+        end
+        for _, m in ipairs(PRICE_DISPLAY_LIST) do addId(m.id) end
+        for _, m in ipairs(LESSER_ESSENCE_LIST) do addId(m.id) end
+        for _, id in ipairs({ 10940, 10938, 10939, 10978, 20725 }) do addId(id) end
+    end
+
+    local function IsAHOpen()
+        return matScan.ahOpen
+            or (AuctionFrame and AuctionFrame:IsShown())
+            or (AuctionHouseFrame and AuctionHouseFrame:IsShown())
+            or false
+    end
+
+    local function FormatScanAge(ts)
+        if not ts or ts <= 0 then
+            return "Never scanned"
+        end
+        local diff = math.max(0, time() - ts)
+        if diff < 60 then
+            return "Scanned <1m ago"
+        elseif diff < 3600 then
+            return string.format("Scanned %dm ago", math.floor(diff / 60))
+        elseif diff < 86400 then
+            return string.format("Scanned %dh ago", math.floor(diff / 3600))
+        else
+            return string.format("Scanned %dd ago", math.floor(diff / 86400))
+        end
+    end
+
+    local function NotifyMatScanHooks(phase)
+        if ns and ns.matScanHooks then
+            for _, fn in ipairs(ns.matScanHooks) do
+                if type(fn) == "function" then
+                    local ok, err = pcall(fn, phase, matScan)
+                    if not ok and geterrorhandler then geterrorhandler()(err) end
+                end
+            end
+        end
+    end
+
+    local function UpdateMatScanUI()
+        local ahOpen = IsAHOpen()
+        if scanMatsBtn then
+            if not ahOpen then
+                scanMatsBtn:Disable()
+                scanMatsBtn:SetText("Open AH")
+            elseif matScan.scanning then
+                scanMatsBtn:Enable()
+                scanMatsBtn:SetText(string.format("Scanning mats %d/%d...", matScan.done, matScan.total))
+            else
+                scanMatsBtn:Enable()
+                scanMatsBtn:SetText("Scan Mats")
+            end
+        end
+        if matScanAgeText then
+            local lastTs = (type(SalvagerTrackerDB) == "table" and type(SalvagerTrackerDB.ahMatPrices) == "table")
+                and SalvagerTrackerDB.ahMatPrices.lastScan or 0
+            matScanAgeText:SetText(FormatScanAge(lastTs))
+        end
+    end
+    ns.UpdateMatScanUI = UpdateMatScanUI
+
+    local function ComputeLow10Price(allRows, nonBaitRows, allUnits, nonBaitUnits, baitUnits, totalMine, itemID)
+        if #allRows == 0 then return nil end
+        table.sort(allRows, function(a, b) return a[1] < b[1] end)
+        table.sort(nonBaitRows, function(a, b) return a[1] < b[1] end)
+
+        local rows, poolUnits
+        if nonBaitUnits >= 2 then
+            rows = nonBaitRows
+            poolUnits = nonBaitUnits
+            if AH and AH.GetCommoditySearchResultsQuantity then
+                local ok, fullQty = pcall(AH.GetCommoditySearchResultsQuantity, itemID)
+                local secret = issecretvalue and issecretvalue(fullQty)
+                if ok and type(fullQty) == "number" and not secret then
+                    local fullAvail = math.max(0, fullQty - totalMine - baitUnits)
+                    if fullAvail > poolUnits then poolUnits = fullAvail end
+                end
+            end
+        else
+            rows = allRows
+            poolUnits = allUnits
+            if #rows >= 3 and rows[1][2] == 1 and rows[1][1] < (rows[2][1] * 0.70) then
+                table.remove(rows, 1)
+                poolUnits = math.max(1, poolUnits - 1)
+            end
+            if AH and AH.GetCommoditySearchResultsQuantity then
+                local ok, fullQty = pcall(AH.GetCommoditySearchResultsQuantity, itemID)
+                local secret = issecretvalue and issecretvalue(fullQty)
+                if ok and type(fullQty) == "number" and not secret then
+                    local fullAvail = math.max(0, fullQty - totalMine)
+                    if fullAvail > poolUnits then poolUnits = fullAvail end
+                end
+            end
+        end
+
+        if #rows == 0 or poolUnits <= 0 then return nil end
+        local targetUnits = math.max(1, math.floor((poolUnits * 10 + 99) / 100))
+
+        local taken, sum, lo, hi = 0, 0, nil, nil
+        for _, r in ipairs(rows) do
+            if taken >= targetUnits then break end
+            local takeQty = math.min(r[2], targetUnits - taken)
+            if takeQty > 0 then
+                taken = taken + takeQty
+                sum = sum + (takeQty * r[1])
+                lo = lo or r[1]
+                hi = r[1]
+            end
+        end
+        if taken == 0 then return nil end
+
+        local avgPrice
+        if hi <= (lo * 1.5) then
+            avgPrice = math.floor((sum / taken) + 0.5)
+        else
+            local mid = math.ceil(taken / 2)
+            local counted = 0
+            for _, r in ipairs(rows) do
+                counted = counted + r[2]
+                if counted >= mid then
+                    avgPrice = r[1]
+                    break
+                end
+            end
+            avgPrice = avgPrice or math.floor((sum / taken) + 0.5)
+        end
+
+        return {
+            price = avgPrice,
+            lo = rows[1][1],
+            units = poolUnits,
+            t = time(),
+        }
+    end
+
+    local function MakeMatItemKey(itemID)
+        if AH and AH.MakeItemKey then
+            return AH.MakeItemKey(itemID, 0, 0, 0)
+        end
+        return { itemID = itemID, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+    end
+
+    local function ReadScannedMatResult(itemID)
+        if not AH then return nil end
+        local allRows, nonBaitRows = {}, {}
+        local allUnits, nonBaitUnits, baitUnits, totalMine = 0, 0, 0, 0
+
+        if AH.GetNumCommoditySearchResults and AH.GetCommoditySearchResultInfo then
+            local n = AH.GetNumCommoditySearchResults(itemID) or 0
+            for i = 1, n do
+                local r = AH.GetCommoditySearchResultInfo(itemID, i)
+                local price = r and r.unitPrice
+                local qty = tonumber(r and r.quantity) or 0
+                if type(price) == "number" and price > 0 and qty > 0 then
+                    local own = math.min(qty, tonumber(r.numOwnerItems) or 0)
+                    local avail = qty - own
+                    totalMine = totalMine + own
+                    if avail > 0 then
+                        table.insert(allRows, { price, avail })
+                        allUnits = allUnits + avail
+                        if avail > 1 then
+                            table.insert(nonBaitRows, { price, avail })
+                            nonBaitUnits = nonBaitUnits + avail
+                        else
+                            baitUnits = baitUnits + 1
+                        end
+                    end
+                end
+            end
+        end
+
+        if #allRows == 0 and AH.GetNumItemSearchResults and AH.GetItemSearchResultInfo then
+            local key = MakeMatItemKey(itemID)
+            local n = AH.GetNumItemSearchResults(key) or 0
+            for i = 1, n do
+                local r = AH.GetItemSearchResultInfo(key, i)
+                if r and type(r.buyoutAmount) == "number" and r.buyoutAmount > 0 then
+                    local qty = math.max(1, tonumber(r.quantity) or 1)
+                    if r.containsOwnerItem then
+                        totalMine = totalMine + qty
+                    else
+                        local unitPrice = math.floor((r.buyoutAmount / qty) + 0.5)
+                        table.insert(allRows, { unitPrice, qty })
+                        allUnits = allUnits + qty
+                        if qty > 1 then
+                            table.insert(nonBaitRows, { unitPrice, qty })
+                            nonBaitUnits = nonBaitUnits + qty
+                        else
+                            baitUnits = baitUnits + 1
+                        end
+                    end
+                end
+            end
+        end
+
+        return ComputeLow10Price(allRows, nonBaitRows, allUnits, nonBaitUnits, baitUnits, totalMine, itemID)
+    end
+
+    local function ClearMatQueue()
+        if matScan.busy and matScan.busy.timer then
+            matScan.busy.timer:Cancel()
+        end
+        matScan.busy = nil
+        matScan.queue = {}
+        matScan.blockedAt = nil
+    end
+
+    local function CancelMatTasksForItem(itemID)
+        local kept = {}
+        for _, t in ipairs(matScan.queue) do
+            if t.itemID ~= itemID then
+                table.insert(kept, t)
+            end
+        end
+        matScan.queue = kept
+        if matScan.busy and matScan.busy.itemID == itemID then
+            if matScan.busy.timer then matScan.busy.timer:Cancel() end
+            matScan.busy = nil
+        end
+    end
+
+    local PumpMatQueue
+
+    local function FinishMatTask(ok)
+        local t = matScan.busy
+        matScan.busy = nil
+        if t then
+            if t.timer then t.timer:Cancel() end
+            local cb = ok and t.onDone or t.onFail
+            if cb then
+                local fine, err = pcall(cb, t)
+                if not fine and geterrorhandler then geterrorhandler()(err) end
+            end
+        end
+        if C_Timer and C_Timer.After then
+            C_Timer.After(0.05, PumpMatQueue)
+        else
+            PumpMatQueue()
+        end
+    end
+
+    local function SendMatTask(t)
+        t.tries = (t.tries or 0) + 1
+        local ok = pcall(t.send)
+        if not ok then
+            FinishMatTask(false)
+            return
+        end
+        if t.timer then t.timer:Cancel() end
+        local waits = t.waits or RETRY_WAITS
+        local waitTime = waits[math.min(t.tries, #waits)]
+        if C_Timer and C_Timer.NewTimer then
+            t.timer = C_Timer.NewTimer(waitTime, function()
+                if matScan.busy ~= t then return end
+                if t.check and t.check() then
+                    FinishMatTask(true)
+                    return
+                end
+                if t.tries < #waits then
+                    SendMatTask(t)
+                else
+                    FinishMatTask(false)
+                end
+            end)
+        end
+    end
+
+    local function PollMatReadySoon()
+        if matScan.polling or not (C_Timer and C_Timer.After) then return end
+        matScan.polling = true
+        C_Timer.After(READY_POLL, function()
+            matScan.polling = false
+            PumpMatQueue()
+        end)
+    end
+
+    PumpMatQueue = function()
+        if matScan.busy or #matScan.queue == 0 then
+            matScan.blockedAt = nil
+            return
+        end
+        if not matScan.scanning or not IsAHOpen() then
+            ClearMatQueue()
+            return
+        end
+        local ready = AH and AH.IsThrottledMessageSystemReady and AH.IsThrottledMessageSystemReady()
+        if AH and AH.IsThrottledMessageSystemReady and not ready then
+            local now = GetTime()
+            matScan.blockedAt = matScan.blockedAt or now
+            if (now - matScan.blockedAt) < READY_MAX then
+                PollMatReadySoon()
+                return
+            end
+        end
+        local t = table.remove(matScan.queue, 1)
+        matScan.blockedAt = nil
+        matScan.busy = t
+        SendMatTask(t)
+    end
+
+    local function FinishMatScan(reason)
+        ClearMatQueue()
+        if not matScan.scanning then return end
+        matScan.scanning = false
+        matScan.pending = {}
+
+        EnsureDB()
+        local recordedCount = 0
+        if matScan.found > 0 then
+            SalvagerTrackerDB.ahMatPrices.lastScan = time()
+            for id, price in pairs(matScan.updatedIds) do
+                if price and price > 0 then
+                    RecordPriceHistory(id, price)
+                    recordedCount = recordedCount + 1
+                end
+            end
+        end
+
+        local elapsed = math.max(0.1, GetTime() - (matScan.startedAt or GetTime()))
+        if reason == "complete" then
+            print(string.format("|cff00ff00[SalvagerTracker]|r Mat scan complete: %d/%d materials updated in %.1fs.", matScan.found, matScan.total, elapsed))
+        elseif reason == "stalled" then
+            print(string.format("|cffffaa00[SalvagerTracker]|r Mat scan paused (AH stopped responding): %d/%d materials updated.", matScan.found, matScan.total))
+        elseif reason == "stopped" then
+            print(string.format("|cffffaa00[SalvagerTracker]|r Mat scan stopped: %d/%d materials updated.", matScan.found, matScan.total))
+        end
+
+        UpdateSniperUI(matScan.found > 0)
+        UpdateSessionUI()
+        if historyPanel:IsShown() then
+            UpdateHistoryUI()
+        end
+        UpdateMatScanUI()
+        NotifyMatScanHooks("done")
+    end
+
+    local function StepMatProgress(answered)
+        if not matScan.scanning then return end
+        matScan.done = matScan.done + 1
+        matScan.misses = answered and 0 or (matScan.misses + 1)
+
+        if matScan.misses >= MISS_MAX and matScan.done < matScan.total then
+            FinishMatScan("stalled")
+            return
+        end
+        if matScan.done >= matScan.total then
+            FinishMatScan("complete")
+            return
+        end
+
+        UpdateMatScanUI()
+        NotifyMatScanHooks("progress")
+    end
+
+    local function CollectScannedMat(itemID)
+        if not (matScan.scanning and matScan.pending[itemID]) then return end
+        matScan.pending[itemID] = nil
+
+        local rec = ReadScannedMatResult(itemID)
+        if rec and rec.price and rec.price > 0 then
+            EnsureDB()
+            SalvagerTrackerDB.ahMatPrices.items[itemID] = rec
+            matScan.updatedIds[itemID] = rec.price
+            matScan.found = matScan.found + 1
+        end
+        StepMatProgress(true)
+    end
+
+    local function EnqueueMatSearch(itemID, seq, waits, onFail)
+        local key = MakeMatItemKey(itemID)
+        table.insert(matScan.queue, {
+            itemID = itemID,
+            waits = waits,
+            send = function()
+                AH.SendSearchQuery(key, MAT_SORTS, true)
+            end,
+            check = function()
+                if AH.GetNumCommoditySearchResults and (AH.GetNumCommoditySearchResults(itemID) or 0) > 0 then
+                    return true
+                end
+                if AH.HasSearchResults and AH.HasSearchResults(key) then
+                    return true
+                end
+                return false
+            end,
+            onDone = function()
+                if matScan.seq == seq then
+                    CollectScannedMat(itemID)
+                end
+            end,
+            onFail = onFail,
+        })
+    end
+
+    function matScan.Start()
+        if matScan.scanning then return false end
+        if not IsAHOpen() then
+            print("|cffffaa00[SalvagerTracker]|r Please open the Auction House before scanning materials.")
+            UpdateMatScanUI()
+            return false
+        end
+        if not (AH and AH.SendSearchQuery) then
+            print("|cffff4444[SalvagerTracker]|r Auction House search API is unavailable on this client.")
+            return false
+        end
+
+        ClearMatQueue()
+        matScan.seq = matScan.seq + 1
+        local seq = matScan.seq
+        matScan.scanning = true
+        matScan.done = 0
+        matScan.total = #SCAN_IDS
+        matScan.found = 0
+        matScan.misses = 0
+        matScan.startedAt = GetTime()
+        matScan.pending = {}
+        matScan.updatedIds = {}
+
+        NotifyMatScanHooks("start")
+        UpdateMatScanUI()
+
+        for _, id in ipairs(SCAN_IDS) do
+            matScan.pending[id] = true
+            EnqueueMatSearch(id, seq, { PROBE_WAIT }, function()
+                if matScan.seq ~= seq or not matScan.scanning or not matScan.pending[id] then return end
+                EnqueueMatSearch(id, seq, RETRY_WAITS, function()
+                    if matScan.seq ~= seq or not matScan.scanning or not matScan.pending[id] then return end
+                    matScan.pending[id] = nil
+                    StepMatProgress(false)
+                end)
+                PumpMatQueue()
+            end)
+        end
+
+        print(string.format("|cff00ff00[SalvagerTracker]|r Scanning %d enchanting materials on the AH...", matScan.total))
+        PumpMatQueue()
+        return true
+    end
+
+    function matScan.Stop()
+        if not matScan.scanning then return end
+        FinishMatScan("stopped")
+    end
+
+    function matScan.IsRunning()
+        return matScan.scanning and true or false
+    end
+
+    function matScan.GetProgress()
+        local lastTs = (type(SalvagerTrackerDB) == "table" and type(SalvagerTrackerDB.ahMatPrices) == "table")
+            and SalvagerTrackerDB.ahMatPrices.lastScan or 0
+        return matScan.done, matScan.total, lastTs
+    end
+
+    ns.StartMatScan = matScan.Start
+    ns.StopMatScan = matScan.Stop
+    ns.IsMatScanRunning = matScan.IsRunning
+    ns.GetMatScanProgress = matScan.GetProgress
+
+    scanMatsBtn:SetScript("OnClick", function()
+        if matScan.scanning then
+            matScan.Stop()
+        else
+            matScan.Start()
+        end
+    end)
+    scanMatsBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
+        GameTooltip:SetText("Scan Enchanting Materials", 1, 1, 1)
+        GameTooltip:AddLine("Queries live AH commodity prices (lowest 10% avg, ignoring single-unit bait) and feeds Market Prices, Price History & Deal caps.", 1, 0.82, 0, true)
+        local lastTs = (type(SalvagerTrackerDB) == "table" and type(SalvagerTrackerDB.ahMatPrices) == "table")
+            and SalvagerTrackerDB.ahMatPrices.lastScan or 0
+        GameTooltip:AddLine("Status: " .. FormatScanAge(lastTs), 0.7, 0.7, 0.7)
+        GameTooltip:Show()
+    end)
+    scanMatsBtn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+
+    local matEventFrame = CreateFrame("Frame")
+    for _, ev in ipairs({
+        "PLAYER_LOGIN",
+        "AUCTION_HOUSE_SHOW",
+        "AUCTION_HOUSE_CLOSED",
+        "COMMODITY_SEARCH_RESULTS_UPDATED",
+        "COMMODITY_SEARCH_RESULTS_ADDED",
+        "ITEM_SEARCH_RESULTS_UPDATED",
+        "ITEM_SEARCH_RESULTS_ADDED",
+        "AUCTION_HOUSE_THROTTLED_SYSTEM_READY",
+        "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED",
+    }) do
+        pcall(matEventFrame.RegisterEvent, matEventFrame, ev)
+    end
+
+    matEventFrame:SetScript("OnEvent", function(_, event, arg)
+        if event == "PLAYER_LOGIN" then
+            EnsureDB()
+            UpdateMatScanUI()
+        elseif event == "AUCTION_HOUSE_SHOW" then
+            matScan.ahOpen = true
+            UpdateMatScanUI()
+        elseif event == "AUCTION_HOUSE_CLOSED" then
+            matScan.ahOpen = false
+            if matScan.scanning then
+                FinishMatScan("closed")
+            else
+                UpdateMatScanUI()
+            end
+        elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
+            PumpMatQueue()
+        elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
+            local t = matScan.busy
+            if t and t.tries < #(t.waits or RETRY_WAITS) and C_Timer and C_Timer.After then
+                C_Timer.After(0.5, function()
+                    if matScan.busy == t then
+                        SendMatTask(t)
+                    end
+                end)
+            end
+        elseif event == "COMMODITY_SEARCH_RESULTS_UPDATED" or event == "COMMODITY_SEARCH_RESULTS_ADDED"
+            or event == "ITEM_SEARCH_RESULTS_UPDATED" or event == "ITEM_SEARCH_RESULTS_ADDED" then
+            if not matScan.scanning then return end
+            local id = (type(arg) == "table" and arg.itemID) or (type(arg) == "number" and arg) or nil
+            if id and matScan.pending[id] then
+                if matScan.busy and matScan.busy.itemID == id then
+                    FinishMatTask(true)
+                else
+                    CancelMatTasksForItem(id)
+                    CollectScannedMat(id)
+                    if matScan.scanning then
+                        PumpMatQueue()
+                    end
+                end
+            elseif matScan.busy and matScan.busy.check and matScan.busy.check() then
+                FinishMatTask(true)
+            end
+        end
+    end)
 end
 
 ------------------------------------------------------------
@@ -3118,12 +3797,18 @@ local function ShowTab(tabName)
 
     if tabName == "sniper" then
         sniperPanel:Show()
+        scanMatsBtn:Show()
+        matScanAgeText:Show()
         UpdateSniperUI(false)
     elseif tabName == "session" then
         sessionPanel:Show()
+        scanMatsBtn:Hide()
+        matScanAgeText:Hide()
         UpdateSessionUI()
     elseif tabName == "history" then
         historyPanel:Show()
+        scanMatsBtn:Hide()
+        matScanAgeText:Hide()
         UpdateHistoryUI()
     end
 end
@@ -3131,6 +3816,11 @@ end
 tabSniperBtn:SetScript("OnClick", function() ShowTab("sniper") end)
 tabSessionBtn:SetScript("OnClick", function() ShowTab("session") end)
 tabHistoryBtn:SetScript("OnClick", function() ShowTab("history") end)
+deMailBtn:SetScript("OnClick", function()
+    if ns.ToggleDEFrame then
+        ns.ToggleDEFrame()
+    end
+end)
 
 bankMoveUI.moveBtn:SetScript("OnClick", function(self)
     local list = GetBagDEMaterials()
@@ -3193,40 +3883,6 @@ bankMoveUI.moveBtn:SetScript("OnClick", function(self)
     end
 
     MoveStep(1)
-end)
-
-refreshBtn:SetScript("OnClick", function()
-    local ahOpen = (AuctionFrame and AuctionFrame:IsShown()) or (AuctionHouseFrame and AuctionHouseFrame:IsShown())
-    local api = Auctionator and Auctionator.API and Auctionator.API.v1
-    if ahOpen and api and (api.MultiSearchExact or api.MultiSearch) then
-        local searchTerms = {}
-        for _, m in ipairs(PRICE_DISPLAY_LIST) do
-            local itemName = SafeGetItemInfo(m.id)
-            if type(itemName) == "string" and itemName ~= "" then
-                table.insert(searchTerms, itemName)
-            end
-        end
-        if #searchTerms > 0 then
-            local ok
-            if api.MultiSearchExact then
-                ok = pcall(api.MultiSearchExact, ADDON_NAME, searchTerms)
-            else
-                ok = pcall(api.MultiSearch, ADDON_NAME, searchTerms)
-            end
-            if ok then
-                print(string.format("|cff00ff00[SalvagerTracker]|r Scanning %d enchanting materials on the AH...", #searchTerms))
-                return
-            end
-        end
-    elseif not ahOpen then
-        print("|cffffaa00[SalvagerTracker]|r Please open the Auction House before using Refresh AH to scan live prices.")
-    end
-
-    UpdateSniperUI(true)
-    UpdateSessionUI()
-    if historyPanel:IsShown() then
-        UpdateHistoryUI()
-    end
 end)
 
 salvCheck:SetScript("OnClick", function(self)
@@ -3401,6 +4057,14 @@ SlashCmdList["SALVAGERTRACKER"] = function(msg)
             else
                 print("|cffff4444[SalvagerTracker]|r Usage: /st target <name|id> <silver|clear> (e.g., /st target eternal 345)")
             end
+        end
+        return
+
+    elseif cmd == "de" then
+        if ns.ToggleDEFrame then
+            ns.ToggleDEFrame()
+        else
+            print("|cffff4444[SalvagerTracker]|r DE / Mail module is not loaded.")
         end
         return
 

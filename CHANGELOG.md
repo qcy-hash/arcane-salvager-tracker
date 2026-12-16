@@ -2,6 +2,12 @@
 
 All notable changes to **Salvager Tracker** (`Arcane Salvager Tracker`) will be documented in this file.
 
+## v4.0 (2026-12-17)
+
+- **Built-in Enchanting Material AH Scanner:** Added a standalone `Scan Mats` scanner (lowest-10% average, bait-resistant) that updates Market Prices, Price History, and craft costs directly from the AH without requiring Auctionator. Removed the redundant `Refresh AH` button.
+- **Standalone DE Queue & Smart AH Mail Opener (`Disenchant.lua`):** Added a new `DE / Mail` panel (`/st de`) with auto-queuing for Uncommon gear (iLvl 26–65), a persistent `Never DE` list, Arcane Salvager buff lock, Click/Scroll-to-Disenchant, and an automated AH Mail opener with a configurable free-slot guard and 2:30 1-at-a-time wind-down mode.
+- **Bug Fixes:** Fixed a Lua scoping issue in `GetSalvagerBuffRemaining()`.
+
 ## v3.1.3 (2026-12-16)
 
 - Updated **BANK SELL REMINDER** (banner and login alert) to trigger whenever a banked material's live AH price is above its baseline.
