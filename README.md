@@ -6,20 +6,15 @@ A lightweight World of Warcraft addon for tracking disenchanting sessions, encha
 
 ## Market Prices & Signals
 
-![Market Prices](PASTE_URL_FOR_s1.jpg_HERE)
 
 - Pulls live enchanting material prices from **Auctionator** and compares them against **TSM `dbmarket`** (or a rolling average if you don't use TSM).
 - Flags dips and spikes with **`[HOLD]`** (default `<= 85%`) and **`[SELL!]`** (default `>= 120%`), with optional sound alerts when mats in your bags or bank hit your sell threshold.
 - Shows live **Arcane Salvager craft cost** (`2x Vision Dust + 1x Lesser Nether Essence`) and total **Banked Mats Value** (both gross and post-5% AH cut), plus bank sell reminders when banked mats are priced above baseline.
 - Click any material in the list to open its **Price History Graph** (`7 days`, `30 days`, or `All`) with Auctionator history backfill and a baseline reference line.
 
-![Price History Graph](PASTE_URL_FOR_s2.5.jpg_HERE)
-
 ---
 
 ## Batch Session Tracking
-
-![Batch Session](PASTE_URL_FOR_s3.jpg_HERE)
 
 - Tracks your **AH mail buyout spend** automatically as you loot mail.
 - Uses **bag-diff tracking** to log every dust, essence, and shard from disenchanting (works alongside **Disenchant Helper**).
@@ -32,11 +27,7 @@ A lightweight World of Warcraft addon for tracking disenchanting sessions, encha
 
 - **Move DE Mats to Bank:** Pops up when you open your bank if you have enchanting mats in your bags or Reagent Bag, letting you deposit them in one click.
 
-![Move DE Mats to Bank](PASTE_URL_FOR_s2.6.jpg_HERE)
-
 - **Combine Lesser Essences:** Lets you quickly convert stacks of 3 Lesser Essences into Greater Essences after a session.
-
-![Combine Lesser Essences](PASTE_URL_FOR_s2.7.png_HERE)
 
 ---
 
