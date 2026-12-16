@@ -1,6 +1,6 @@
 # Arcane Salvager Tracker
 
-A lightweight World of Warcraft addon for tracking disenchanting sessions, enchanting material prices, and your 15-minute Arcane Salvager buff. Built to track real gold profit (after the 5% AH cut and Salvager craft cost) without manually logging everything in a spreadsheet.
+A lightweight World of Warcraft Forever addon for tracking disenchanting sessions, enchanting material prices, and your 15-minute Arcane Salvager buff. Built to track real gold profit (after the 5% AH cut and Salvager craft cost) without manually logging everything in a spreadsheet.
 
 ---
 
