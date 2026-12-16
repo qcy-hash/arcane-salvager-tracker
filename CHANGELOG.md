@@ -1,0 +1,36 @@
+# Changelog
+
+All notable changes to **Salvager Tracker** (`Arcane Salvager Tracker`) will be documented in this file.
+
+## v3.1.3 (2026-12-16)
+
+- Updated **BANK SELL REMINDER** (banner and login alert) to trigger whenever a banked material's live AH price is above its baseline.
+
+## v3.1.2 (2026-12-16)
+
+- Standardized the first tab label to **Market Prices** and updated addon metadata and documentation.
+
+## v3.1.1 (2026-12-16)
+
+- Streamlined the **Batch Session** and **History** tab layouts with rebalanced column spacing for cleaner readability.
+
+## v3.1.0 (2026-12-16)
+
+- Streamlined the **Market Prices** tab layout with a cleaner summary panel alignment.
+
+## v3.0.2 (2026-12-16)
+
+- Fixed **Combine Lesser Essences** popup buttons not firing on click by registering both `"AnyDown"` and `"AnyUp"` clicks and switching to secure `/use item:<id>` macro attributes.
+
+## v3.0.1 (2026-12-16)
+
+- Added per-item averages in brackets (`XX.XXs/ea`) to the **Spend** and **Net (Post-5%)** columns in the Batch Session **Profit by Bracket** table and rebalanced column widths.
+
+## v3.0.0 (2026-12-16)
+
+- **Market Prices Tab:** Auctionator-first pricing with `LESSER_TO_GREATER` 1/3 fallback, TSM `dbmarket` / `dbhistorical` / rolling average / `/st target` baselines, 4-tier AH price coloring (Red `[HOLD -XX%]`, Yellow below baseline, White neutral, Green `[SELL! +XX%]`), signal breakdown hover tooltips, and `Refresh AH` live `MultiSearchExact` scan.
+- **Price History Graph:** Persistent `SalvagerTrackerDB.priceHistory` tracking, clickable material names opening `SalvagerTrackerGraphFrame` (`7d / 30d / All`, Latest/Avg/Low/High/Change %, hover point tooltips), Auctionator daily history backfill, horizontal baseline reference line, and native item tooltip on header hover for TSM/Auctionator data.
+- **Bank & Reagent Bank Automation:** Per-character `SalvagerTrackerDB.bankCache` tracking bags, bank, and reagent bank; **Banked Mats Value** summary (gross & post-5% with itemized hover tooltip); persistent **BANK SELL REMINDER** banner + login/spike alerts; and **Move DE Mats to Bank** popup on `BANKFRAME_OPENED` (scans regular bags + Reagent Bag, leaves Lesser Essences in bags).
+- **Batch Session & Salvager Safety:** 3-part AH inbox diff tracking (`mailQueue`), Disenchant Helper-compatible bag-diff disenchant tracking (`SafeDetectDisenchantedGear`, `deQueue`, `pendingLoot`), Profit by Bracket breakdown, 15:00 Arcane Salvager auto-start countdown timer with Master-channel missing/expired buff double-beep alarm, and **Combine Lesser Essences** `SecureActionButtonTemplate` popup on Stop Batch.
+- **History & Export:** Paginated History tab (`SalvagerTrackerDB.history`) with locked price snapshots on Stop Batch, legacy history freezing, and TSV/CSV Google Sheets export.
+- **Documentation:** Added `GETTING_STARTED.txt` beginner setup and workflow guide in the addon root folder.

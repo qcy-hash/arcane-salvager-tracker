@@ -1,0 +1,170 @@
+========================================================================
+ARCANE SALVAGER TRACKER (v3.1.3) - GETTING STARTED GUIDE
+========================================================================
+
+========================================================================
+1. OVERVIEW & RECOMMENDED COMPANION ADDONS
+========================================================================
+Arcane Salvager Tracker helps you track live enchanting material prices,
+spot [HOLD] and [SELL!] market opportunities, track AH mail buyout spend,
+time 15-minute Arcane Salvager disenchanting batches, measure real-time
+ROI, and manage banked enchanting materials.
+
+Companion Addons:
+  * Auctionator (Recommended / Primary Pricing)
+    Provides live AH prices, powers the one-click "Refresh AH" 15-mat
+    scan, and seeds historical daily prices into the Price History graph.
+  * TradeSkillMaster / TSM (Optional)
+    Provides 14-day dbmarket and dbhistorical baseline prices for
+    [HOLD] / [SELL!] signals, and works seamlessly with TSM Mail looting.
+  * Disenchant Helper (Optional)
+    Fully compatible with Salvager Tracker's bag-diff detection so every
+    disenchanted item is tracked automatically without macro conflicts.
+
+
+========================================================================
+2. FIRST-TIME SETUP (3 QUICK STEPS)
+========================================================================
+  Step 1: Open the Addon
+    Type /st or /salvager in chat to open the Salvager Tracker window.
+
+  Step 2: Scan Live Material Prices
+    Walk to the Auction House, open the AH window, and click
+    "Refresh AH" in the top-right corner. This scans all 15 enchanting
+    materials, updates market signals, and begins recording price
+    history.
+
+  Step 3: Sync Your Bank
+    Open your Bank (and Reagent Bank if available) once so Salvager
+    Tracker caches your stored materials for Banked Mats Value and
+    Bank Sell Reminders.
+
+
+========================================================================
+3. TAB 1: MARKET PRICES
+========================================================================
+Left Column - Live Material Prices & Signals:
+  Each enchanting material is compared against its baseline (custom
+  /st target > TSM dbmarket > TSM dbhistorical > saved rolling average).
+
+  AH Price Color Coding:
+    * Red    [HOLD -XX%]  : <= 85% of baseline. Consider banking mats
+                            and waiting for a price rebound.
+    * Yellow              : Below baseline (86% - 99%).
+    * White               : At or above baseline (100% - 119%).
+    * Green  [SELL! +XX%] : >= 120% of baseline. Plays an alert sound
+                            and prints a chat spike alert if you own
+                            that material in your bags or bank.
+
+  Signal Tooltip:
+    Hover over any [HOLD -XX%] or [SELL! +XX%] badge to see live AH
+    price vs. baseline, silver and % difference, the trigger rule, and
+    your Bags / Bank owned counts.
+
+  Interactive Price History Graph:
+    Click any material name to open its Price History popup:
+      * Switch between 7 days, 30 days, and All time ranges.
+      * Automatically backfills daily low prices from Auctionator.
+      * Shows Latest, Avg, Low, High, Change %, and a cyan Baseline
+        reference line.
+      * Hover over any yellow data point for exact date/time & price.
+      * Hover over the header icon or material title for the native
+        WoW / TSM / Auctionator item tooltip.
+
+Right Column - Market Summary & Banked Value:
+  * Craft Cost     : Live Arcane Salvager craft cost
+                     (2x Vision Dust + 1x Lesser Nether Essence).
+  * Price Source / Baseline / Alerts:
+                     Shows active price source, baseline source, and
+                     your configured [HOLD] / [SELL!] thresholds.
+  * Banked Mats Value:
+    Shows gross and post-5% value of all enchanting mats cached in your
+    bank. Hover over this line for a sorted, itemized breakdown.
+  * BANK SELL REMINDER Banner:
+    Appears in green near the bottom whenever banked materials are
+    priced above baseline (also alerts on login).
+
+
+========================================================================
+4. TAB 2: BATCH SESSION (RUNNING A 15-MINUTE BATCH)
+========================================================================
+Workflow:
+  1. Check "Include Salvager" (checked by default) to factor in the
+     Salvager craft cost and arm the 15:00 countdown timer. Uncheck it
+     if you want stopwatch-only mode without a Salvager.
+  2. Click "Start Batch" BEFORE looting your AH mail.
+  3. Loot your AH mail freely. Buyout spend and item counts are tracked
+     automatically. The 15:00 timer stays armed ("Waiting for Arcane
+     Salvager buff...") until the Boosted Disenchanting / Arcane
+     Salvager buff is detected.
+  4. Drop your Arcane Salvager and start disenchanting:
+       * The 15:00 timer starts once on first buff detection (leaving
+         and re-entering range will not reset it).
+       * Warnings fire at 2:00, 1:00, and 0:00 remaining.
+       * If you disenchant without the buff—or if the buff expires
+         mid-batch—a loud Master-channel double-beep alarm and red chat
+         warning trigger until you stop or drop a new Salvager.
+  5. Watch live Net Profit (ROI), Materials Looted, and disenchanting
+     Pace (items/min).
+  6. Click "Stop Batch" when finished:
+       * Snapshots material values and saves the run to History.
+       * If you have 3+ of any Lesser Essence in your bags, the
+         "Combine Lesser Essences" popup opens automatically—click
+         Combine on each row to convert 3 Lesser -> 1 Greater Essence.
+  7. Open your Bank afterwards to use the "Move DE Mats to Bank" popup:
+       * Scans regular bags and your Reagent Bag for Dusts, Greater
+         Essences, and Shards and moves them with one click.
+       * Leaves Lesser Essences in your bags for combining.
+
+Session Controls:
+  * Reset               : Clears the current batch without saving.
+  * Reset Timer (15:00) : Resets the countdown/warnings to 15:00 while
+                          keeping your current batch items and spend.
+
+
+========================================================================
+5. TAB 3: HISTORY & GOOGLE SHEETS EXPORT
+========================================================================
+  * Batch History:
+    Lists saved batches newest-first (12 per page) with cumulative
+    batches, items, spend, net return, and ROI. Saved runs lock in
+    their material prices at Stop Batch so past runs never drift when AH
+    prices change later.
+  * Exporting:
+    Click "Export Sheet" (Batch Session tab), "Export" (single History
+    row), or "Export All" (History tab) to open the copy window. Toggle
+    between TSV (direct Ctrl+C / Ctrl+V into Google Sheets starting at
+    Column B) and CSV.
+
+
+========================================================================
+6. SLASH COMMANDS REFERENCE
+========================================================================
+  /st  (or /salvager)
+      Open or close the Salvager Tracker window.
+
+  /st low <percent>
+      Set the [HOLD] threshold percentage (default: 85).
+
+  /st high <percent>
+      Set the [SELL!] threshold percentage (default: 120).
+
+  /st target <name|id> <silver|clear>
+      Override or clear a material's baseline price in silver
+      (example: /st target vision 8.5  or  /st target vision clear).
+
+  /st debug
+      Print live session, bag gear, mail queue, DE queue, and history
+      diagnostics to chat.
+
+
+========================================================================
+7. QUICK TIPS
+========================================================================
+  * Always open the Auction House before clicking "Refresh AH" to run
+    a live Auctionator scan.
+  * Reopen your Bank occasionally after moving materials manually so
+    the per-character bank cache stays up to date.
+  * If you drop a second Arcane Salvager during the same batch, click
+    "Reset Timer (15:00)" instead of stopping to keep all items and
+    spend in one combined run.

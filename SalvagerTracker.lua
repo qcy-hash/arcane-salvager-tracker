@@ -1,0 +1,3425 @@
+local ADDON_NAME, ns = ...
+ADDON_NAME = ADDON_NAME or "SalvagerTracker"
+ns = ns or {}
+
+local function GetAddonVersion()
+    local ver
+    if C_AddOns and C_AddOns.GetAddOnMetadata then
+        ver = C_AddOns.GetAddOnMetadata(ADDON_NAME, "Version")
+    elseif GetAddOnMetadata then
+        ver = GetAddOnMetadata(ADDON_NAME, "Version")
+    end
+    return (type(ver) == "string" and ver ~= "") and ver or "3.1.3"
+end
+
+local ADDON_VERSION = GetAddonVersion()
+local frame = CreateFrame("Frame", "SalvagerTrackerMainFrame", UIParent, "BackdropTemplate")
+local timerTicker = CreateFrame("Frame") -- Always active for background 15m alerts
+
+local SALVAGER_DURATION = 15 * 60 -- 15 minutes in seconds
+local ACTIVE_DE_TIMEOUT = 6.0
+local MULTI_DROP_WINDOW = 0.5 -- seconds after first drop for a 2nd mat from the same DE
+
+------------------------------------------------------------
+-- 1. Enchanting Material IDs & Price Lookup (Auctionator-First)
+------------------------------------------------------------
+local MATS = {
+    -- Dusts
+    SOUL_DUST       = 11083,
+    VISION_DUST     = 11137,
+    DREAM_DUST      = 11176,
+    ILLUSION_DUST   = 16204,
+    -- Essences (Greater & Lesser)
+    L_ASTRAL        = 10998,
+    G_ASTRAL        = 11082,
+    L_MYSTIC        = 11134,
+    G_MYSTIC        = 11135,
+    L_NETHER        = 11174,
+    G_NETHER        = 11175,
+    L_ETERNAL       = 16202,
+    G_ETERNAL       = 16203,
+    -- Shards
+    LG_GLIMMERING   = 11084,
+    SM_GLOWING      = 11138,
+    LG_GLOWING      = 11139,
+    SM_RADIANT      = 11177,
+    LG_RADIANT      = 11178,
+    SM_BRILLIANT    = 14343,
+    LG_BRILLIANT    = 14344,
+}
+
+-- Ordered list matching the Google Sheet price table
+local PRICE_DISPLAY_LIST = {
+    { id = MATS.SOUL_DUST,     name = "Soul Dust",              color = "|cffffffff" },
+    { id = MATS.VISION_DUST,   name = "Vision Dust",            color = "|cffffffff" },
+    { id = MATS.DREAM_DUST,    name = "Dream Dust",             color = "|cffffffff" },
+    { id = MATS.ILLUSION_DUST, name = "Illusion Dust",          color = "|cffffffff" },
+    { id = MATS.G_ASTRAL,      name = "Greater Astral Ess.",    color = "|cff1eff00" },
+    { id = MATS.G_MYSTIC,      name = "Greater Mystic Ess.",    color = "|cff1eff00" },
+    { id = MATS.G_NETHER,      name = "Greater Nether Ess.",    color = "|cff1eff00" },
+    { id = MATS.G_ETERNAL,     name = "Greater Eternal Ess.",   color = "|cff1eff00" },
+    { id = MATS.LG_GLIMMERING, name = "Large Glimmering Shd",   color = "|cff0070dd" },
+    { id = MATS.SM_GLOWING,    name = "Small Glowing Shard",    color = "|cff0070dd" },
+    { id = MATS.LG_GLOWING,    name = "Large Glowing Shard",    color = "|cff0070dd" },
+    { id = MATS.SM_RADIANT,    name = "Small Radiant Shard",    color = "|cff0070dd" },
+    { id = MATS.LG_RADIANT,    name = "Large Radiant Shard",    color = "|cff0070dd" },
+    { id = MATS.SM_BRILLIANT,  name = "Small Brilliant Shard",  color = "|cff0070dd" },
+    { id = MATS.LG_BRILLIANT,  name = "Large Brilliant Shard",  color = "|cff0070dd" },
+}
+
+local MAT_NAMES = {
+    [11083] = "Soul Dust",            [11137] = "Vision Dust",
+    [11176] = "Dream Dust",           [16204] = "Illusion Dust",
+    [10998] = "Lesser Astral Ess.",   [11082] = "Greater Astral Ess.",
+    [11134] = "Lesser Mystic Ess.",   [11135] = "Greater Mystic Ess.",
+    [11174] = "Lesser Nether Ess.",   [11175] = "Greater Nether Ess.",
+    [16202] = "Lesser Eternal Ess.",  [16203] = "Greater Eternal Ess.",
+    [11084] = "Large Glimmering Shd", [11138] = "Small Glowing Shard",
+    [11139] = "Large Glowing Shard",  [11177] = "Small Radiant Shard",
+    [11178] = "Large Radiant Shard",  [14343] = "Small Brilliant Shard",
+    [14344] = "Large Brilliant Shard",
+}
+
+-- Lesser -> Greater fallback mapping (1 Lesser = 1/3 Greater)
+local LESSER_TO_GREATER = {
+    [10998] = 11082,
+    [11134] = 11135,
+    [11174] = 11175,
+    [16202] = 16203,
+}
+
+local LESSER_ESSENCE_LIST = {
+    { id = MATS.L_ASTRAL,  name = "Lesser Astral Ess." },
+    { id = MATS.L_MYSTIC,  name = "Lesser Mystic Ess." },
+    { id = MATS.L_NETHER,  name = "Lesser Nether Ess." },
+    { id = MATS.L_ETERNAL, name = "Lesser Eternal Ess." },
+}
+
+-- Level Brackets for Disenchant Tracking
+local BRACKETS = {
+    { req = "21-25", minLvl = 21, maxLvl = 25, ilvl = "26-30" },
+    { req = "26-30", minLvl = 26, maxLvl = 30, ilvl = "31-35" },
+    { req = "31-35", minLvl = 31, maxLvl = 35, ilvl = "36-40" },
+    { req = "36-40", minLvl = 36, maxLvl = 40, ilvl = "41-45" },
+    { req = "41-45", minLvl = 41, maxLvl = 45, ilvl = "46-50" },
+    { req = "46-50", minLvl = 46, maxLvl = 50, ilvl = "51-55" },
+    { req = "51-55", minLvl = 51, maxLvl = 55, ilvl = "56-60" },
+    { req = "56-60", minLvl = 56, maxLvl = 60, ilvl = "61-65" },
+}
+
+local BRACKET_ORDER = { "21-25", "26-30", "31-35", "36-40", "41-45", "46-50", "51-55", "56-60", "Other" }
+
+local activePriceSource = "None"
+local activeBaselineSource = "Rolling Avg"
+
+local function EnsureDB()
+    SalvagerTrackerDB = SalvagerTrackerDB or {}
+    SalvagerTrackerDB.history = SalvagerTrackerDB.history or {}
+    SalvagerTrackerDB.thresholds = SalvagerTrackerDB.thresholds or { low = 85, high = 120 }
+    if not SalvagerTrackerDB.thresholds.low then SalvagerTrackerDB.thresholds.low = 85 end
+    if not SalvagerTrackerDB.thresholds.high then SalvagerTrackerDB.thresholds.high = 120 end
+    SalvagerTrackerDB.targets = SalvagerTrackerDB.targets or {}
+    SalvagerTrackerDB.rollingAvg = SalvagerTrackerDB.rollingAvg or {}
+    SalvagerTrackerDB.priceHistory = SalvagerTrackerDB.priceHistory or {}
+    SalvagerTrackerDB.bankCache = SalvagerTrackerDB.bankCache or {}
+end
+
+local isBankOpen = false
+
+local function GetCharKey()
+    local name = UnitName and UnitName("player") or "Unknown"
+    local realm = GetRealmName and GetRealmName() or "Realm"
+    return name .. "-" .. realm
+end
+
+local function SafeGetItemInfo(item)
+    if not item then return nil end
+    if C_Item and C_Item.GetItemInfo then
+        return C_Item.GetItemInfo(item)
+    elseif GetItemInfo then
+        return GetItemInfo(item)
+    end
+    return nil
+end
+
+local function SafeGetItemIcon(itemID)
+    if not itemID then return nil end
+    if C_Item and C_Item.GetItemIconByID then
+        return C_Item.GetItemIconByID(itemID)
+    elseif GetItemIcon then
+        return GetItemIcon(itemID)
+    end
+    return nil
+end
+
+local function QueryLiveItemCounts(itemID)
+    if not itemID then return 0, 0 end
+    local okBag, bCount = pcall(function()
+        if C_Item and C_Item.GetItemCount then
+            return C_Item.GetItemCount(itemID, false)
+        elseif GetItemCount then
+            return GetItemCount(itemID, false)
+        end
+        return 0
+    end)
+    local bagCount = (okBag and type(bCount) == "number") and bCount or 0
+
+    local okTot, tCount = pcall(function()
+        if C_Item and C_Item.GetItemCount then
+            local ok4, res = pcall(C_Item.GetItemCount, itemID, true, false, true)
+            if ok4 and type(res) == "number" then return res end
+            return C_Item.GetItemCount(itemID, true)
+        elseif GetItemCount then
+            local ok4, res = pcall(GetItemCount, itemID, true, false, true)
+            if ok4 and type(res) == "number" then return res end
+            return GetItemCount(itemID, true)
+        end
+        return 0
+    end)
+    local liveTotal = (okTot and type(tCount) == "number") and tCount or 0
+    return bagCount, math.max(0, liveTotal - bagCount)
+end
+
+local function UpdateBankCache()
+    EnsureDB()
+    local charKey = GetCharKey()
+    SalvagerTrackerDB.bankCache[charKey] = SalvagerTrackerDB.bankCache[charKey] or {}
+    local cache = SalvagerTrackerDB.bankCache[charKey]
+    for itemID, _ in pairs(MAT_NAMES) do
+        local _, liveBank = QueryLiveItemCounts(itemID)
+        cache[itemID] = liveBank
+    end
+end
+
+local function GetOwnedMatCounts(itemID)
+    if not itemID then return 0, 0, 0 end
+    EnsureDB()
+    local bagCount, liveBank = QueryLiveItemCounts(itemID)
+    local bankShowing = isBankOpen or (BankFrame and BankFrame:IsShown())
+    local charKey = GetCharKey()
+    local bankCount = liveBank
+
+    if bankShowing then
+        SalvagerTrackerDB.bankCache[charKey] = SalvagerTrackerDB.bankCache[charKey] or {}
+        SalvagerTrackerDB.bankCache[charKey][itemID] = liveBank
+    elseif bankCount == 0 then
+        local charCache = SalvagerTrackerDB.bankCache[charKey]
+        if type(charCache) == "table" and type(charCache[itemID]) == "number" then
+            bankCount = charCache[itemID]
+        end
+    end
+
+    return bagCount + bankCount, bagCount, bankCount
+end
+
+local function SafeGetItemCount(itemID)
+    local totalCount = GetOwnedMatCounts(itemID)
+    return totalCount
+end
+
+local function GetBracketFromReqLevel(reqLevel)
+    if not reqLevel then return "Other" end
+    for _, b in ipairs(BRACKETS) do
+        if reqLevel >= b.minLvl and reqLevel <= b.maxLvl then
+            return b.req
+        end
+    end
+    return "Other"
+end
+
+local function GetBracketForItem(itemLinkOrID)
+    if not itemLinkOrID then return "Other" end
+    local ok, reqLevel = pcall(function()
+        return select(5, SafeGetItemInfo(itemLinkOrID))
+    end)
+    if not ok then return "Other" end
+    return GetBracketFromReqLevel(reqLevel)
+end
+
+local function SafeGetBagNumSlots(bag)
+    local ok, n = pcall(function()
+        if C_Container and C_Container.GetContainerNumSlots then
+            return C_Container.GetContainerNumSlots(bag)
+        elseif GetContainerNumSlots then
+            return GetContainerNumSlots(bag)
+        end
+        return 0
+    end)
+    return (ok and type(n) == "number") and n or 0
+end
+
+local function SafeGetBagItemLink(bag, slot)
+    local ok, link = pcall(function()
+        if C_Container and C_Container.GetContainerItemLink then
+            return C_Container.GetContainerItemLink(bag, slot)
+        elseif C_Container and C_Container.GetContainerItemInfo then
+            local info = C_Container.GetContainerItemInfo(bag, slot)
+            return info and info.hyperlink or nil
+        elseif GetContainerItemLink then
+            return GetContainerItemLink(bag, slot)
+        end
+        return nil
+    end)
+    return (ok and type(link) == "string") and link or nil
+end
+
+local function SafeUseContainerItem(bag, slot)
+    pcall(function()
+        if C_Container and C_Container.UseContainerItem then
+            C_Container.UseContainerItem(bag, slot)
+        elseif UseContainerItem then
+            UseContainerItem(bag, slot)
+        end
+    end)
+end
+
+local function GetBagDEMaterials()
+    local list = {}
+    local maxBag = (Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag) or NUM_TOTAL_EQUIPPED_BAG_SLOTS or 5
+    for bag = 0, maxBag do
+        local numSlots = SafeGetBagNumSlots(bag)
+        for slot = 1, numSlots do
+            local link = SafeGetBagItemLink(bag, slot)
+            if link then
+                local itemID = tonumber(link:match("item:(%d+)"))
+                if itemID and MAT_NAMES[itemID] and not LESSER_TO_GREATER[itemID] then
+                    table.insert(list, {
+                        bag = bag,
+                        slot = slot,
+                        itemID = itemID,
+                        name = MAT_NAMES[itemID],
+                    })
+                end
+            end
+        end
+    end
+    return list
+end
+
+local function StripRandomSuffix(name)
+    if not name or name == "" then return "" end
+    return (name:gsub("%s+of%s+.*$", "")):lower()
+end
+
+local function GetRawItemPrice(itemID)
+    if not itemID then return 0 end
+
+    if Auctionator and Auctionator.API and Auctionator.API.v1 and Auctionator.API.v1.GetAuctionPriceByItemID then
+        local price = Auctionator.API.v1.GetAuctionPriceByItemID(ADDON_NAME, itemID)
+        if price and price > 0 then
+            activePriceSource = "Auctionator"
+            return math.floor(price)
+        end
+    end
+
+    if Auctionator and Auctionator.Database and Auctionator.Database.GetPrice then
+        local price = Auctionator.Database:GetPrice(tostring(itemID))
+        if price and price > 0 then
+            activePriceSource = "Auctionator DB"
+            return math.floor(price)
+        end
+    end
+
+    if Atr_GetAuctionBuyout then
+        local itemName = SafeGetItemInfo(itemID)
+        if itemName then
+            local price = Atr_GetAuctionBuyout(itemName)
+            if price and price > 0 then
+                activePriceSource = "Auctionator (Legacy)"
+                return math.floor(price)
+            end
+        end
+    end
+
+    if TSM_API and TSM_API.GetCustomPriceValue then
+        local price = TSM_API.GetCustomPriceValue("DBMinBuyout", "i:" .. itemID)
+            or TSM_API.GetCustomPriceValue("DBMarket", "i:" .. itemID)
+        if price and price > 0 then
+            activePriceSource = "TSM"
+            return math.floor(price)
+        end
+    end
+
+    return 0
+end
+
+local function GetMaterialPrice(itemID)
+    local p = GetRawItemPrice(itemID)
+    if p == 0 and LESSER_TO_GREATER[itemID] then
+        p = math.floor(GetRawItemPrice(LESSER_TO_GREATER[itemID]) / 3)
+    end
+    return p
+end
+
+local function UpdateRollingAverage(itemID, currentPrice)
+    if not currentPrice or currentPrice <= 0 then return end
+    EnsureDB()
+    local rec = SalvagerTrackerDB.rollingAvg[itemID]
+    if type(rec) ~= "table" or not rec.avg or rec.avg <= 0 then
+        SalvagerTrackerDB.rollingAvg[itemID] = { avg = currentPrice, samples = 1 }
+    else
+        local n = math.min((rec.samples or 1) + 1, 10)
+        rec.avg = math.floor(((rec.avg * (n - 1)) + currentPrice) / n + 0.5)
+        rec.samples = n
+    end
+end
+
+local function RecordPriceHistory(itemID, price)
+    if not itemID or not price or price <= 0 then return end
+    EnsureDB()
+    local list = SalvagerTrackerDB.priceHistory[itemID]
+    if type(list) ~= "table" then
+        list = {}
+        SalvagerTrackerDB.priceHistory[itemID] = list
+    end
+    local now = time()
+    local last = list[#list]
+    if not last or last.p ~= price or (now - (last.t or 0)) >= 3600 then
+        table.insert(list, { t = now, p = price })
+        while #list > 500 do
+            table.remove(list, 1)
+        end
+    end
+end
+
+local function ResolveAuctionatorDB()
+    if Auctionator and Auctionator.Database and type(Auctionator.Database.db) == "table" then
+        return Auctionator.Database.db
+    end
+    if type(AUCTIONATOR_PRICE_DATABASE) == "table" then
+        local realm = GetRealmName and GetRealmName() or nil
+        local faction = UnitFactionGroup and UnitFactionGroup("player") or nil
+        if realm and faction and type(AUCTIONATOR_PRICE_DATABASE[realm .. " " .. faction]) == "table" then
+            return AUCTIONATOR_PRICE_DATABASE[realm .. " " .. faction]
+        end
+        if realm and type(AUCTIONATOR_PRICE_DATABASE[realm]) == "table" then
+            return AUCTIONATOR_PRICE_DATABASE[realm]
+        end
+        for k, v in pairs(AUCTIONATOR_PRICE_DATABASE) do
+            if type(v) == "table" and k ~= "__dbversion" then
+                if not realm or (type(k) == "string" and k:find(realm, 1, true)) then
+                    return v
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function SeedItemHistoryFromAtrDB(atrDB, itemID, now, scanDay0)
+    local entry = atrDB[tostring(itemID)] or atrDB[itemID]
+    if type(entry) ~= "table" or type(entry.h) ~= "table" then return end
+
+    local list = SalvagerTrackerDB.priceHistory[itemID]
+    if type(list) ~= "table" then
+        list = {}
+        SalvagerTrackerDB.priceHistory[itemID] = list
+    end
+
+    local existingDays = {}
+    for _, pt in ipairs(list) do
+        if type(pt) == "table" and pt.t then
+            existingDays[date("%Y-%m-%d", pt.t)] = true
+        end
+    end
+
+    local maxDay = nil
+    for k, _ in pairs(entry.h) do
+        local dayIdx = tonumber(k)
+        if dayIdx and (not maxDay or dayIdx > maxDay) then
+            maxDay = dayIdx
+        end
+    end
+    if not maxDay then return end
+
+    local added = false
+    for k, price in pairs(entry.h) do
+        local dayIdx = tonumber(k)
+        if dayIdx and type(price) == "number" and price > 0 then
+            local dayTs
+            if dayIdx > 1000000000 then
+                dayTs = dayIdx
+            elseif scanDay0 then
+                dayTs = math.min(scanDay0 + (dayIdx * 86400) + 43200, now)
+            else
+                dayTs = now - ((maxDay - dayIdx) * 86400)
+            end
+            local dayKey = date("%Y-%m-%d", dayTs)
+            if not existingDays[dayKey] then
+                existingDays[dayKey] = true
+                table.insert(list, { t = dayTs, p = math.floor(price), source = "atr" })
+                added = true
+            end
+        end
+    end
+
+    if added then
+        table.sort(list, function(a, b)
+            return (a.t or 0) < (b.t or 0)
+        end)
+        while #list > 500 do
+            table.remove(list, 1)
+        end
+    end
+end
+
+local function SeedPriceHistoryFromAuctionator(targetItemID)
+    pcall(function()
+        EnsureDB()
+        local atrDB = ResolveAuctionatorDB()
+        if type(atrDB) ~= "table" then return end
+
+        local now = time()
+        local scanDay0 = Auctionator and Auctionator.Constants and type(Auctionator.Constants.SCAN_DAY_0) == "number"
+            and Auctionator.Constants.SCAN_DAY_0 or nil
+
+        if targetItemID then
+            SeedItemHistoryFromAtrDB(atrDB, targetItemID, now, scanDay0)
+        else
+            for _, m in ipairs(PRICE_DISPLAY_LIST) do
+                SeedItemHistoryFromAtrDB(atrDB, m.id, now, scanDay0)
+            end
+        end
+    end)
+end
+
+local function GetMaterialBaseline(itemID)
+    EnsureDB()
+
+    -- 1. User-configured manual target price
+    local manual = SalvagerTrackerDB.targets[itemID]
+    if manual and manual > 0 then
+        return manual, "Custom"
+    end
+
+    -- 2. TSM dbmarket (14-day), with dbhistorical fallback
+    if TSM_API and TSM_API.GetCustomPriceValue then
+        local market = TSM_API.GetCustomPriceValue("dbmarket", "i:" .. itemID)
+        if market and market > 0 then
+            activeBaselineSource = "TSM dbmarket"
+            return math.floor(market), "TSM"
+        end
+        local hist = TSM_API.GetCustomPriceValue("dbhistorical", "i:" .. itemID)
+        if hist and hist > 0 then
+            activeBaselineSource = "TSM dbhistorical"
+            return math.floor(hist), "TSM"
+        end
+    end
+
+    -- 3. Saved rolling average
+    local rec = SalvagerTrackerDB.rollingAvg[itemID]
+    if type(rec) == "table" and rec.avg and rec.avg > 0 then
+        return rec.avg, "Avg"
+    end
+
+    return 0, "None"
+end
+
+local function GetSalvagerCraftCost()
+    local vision = GetMaterialPrice(MATS.VISION_DUST)
+    local lNether = GetMaterialPrice(MATS.L_NETHER)
+    return (2 * vision) + lNether
+end
+
+local function FormatMoney(copper)
+    local neg = copper < 0
+    copper = math.floor(math.abs(copper) + 0.5)
+    local g = math.floor(copper / 10000)
+    local s = math.floor((copper % 10000) / 100)
+    local c = copper % 100
+    local str = ""
+    if g > 0 then str = str .. g .. "|cffffd700g|r " end
+    if g > 0 or s > 0 then str = str .. s .. "|cffc7c7cfs|r " end
+    str = str .. c .. "|cffeda55fc|r"
+    return (neg and "|cffff4444-" or "") .. str .. (neg and "|r" or "")
+end
+
+local function FormatSilver(copper)
+    return string.format("%.2fs", copper / 100)
+end
+
+local function FormatSignedSilver(copper)
+    local sign = copper >= 0 and "+" or "-"
+    return string.format("%s%.2fs", sign, math.abs(copper) / 100)
+end
+
+local function FormatTime(seconds)
+    seconds = math.max(0, math.floor(seconds + 0.5))
+    local m = math.floor(seconds / 60)
+    local s = seconds % 60
+    return string.format("%02d:%02d", m, s)
+end
+
+local function PlayAlertSound()
+    if PlaySound then
+        pcall(PlaySound, 8959)
+    end
+end
+
+local function PlaySoundMaster(soundID)
+    if not PlaySound then return end
+    local ok = pcall(PlaySound, soundID, "Master")
+    if not ok then
+        pcall(PlaySound, soundID)
+    end
+end
+
+local function PlayMissingBuffAlarm()
+    PlaySoundMaster(8959)
+    if C_Timer and C_Timer.After then
+        C_Timer.After(0.35, function()
+            PlaySoundMaster(8960)
+        end)
+    end
+end
+
+local function HasSalvagerBuff()
+    for i = 1, 200 do
+        local name
+        if C_UnitAuras and C_UnitAuras.GetBuffDataByIndex then
+            local aura = C_UnitAuras.GetBuffDataByIndex("player", i)
+            if not aura then break end
+            name = aura.name
+        elseif UnitBuff then
+            name = UnitBuff("player", i)
+            if not name then break end
+        else
+            break
+        end
+        if type(name) == "string" then
+            local lower = name:lower()
+            if lower:find("boosted disenchanting", 1, true) or lower:find("arcane salvager", 1, true) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function CopyMatsTable(mats)
+    local copy = {}
+    if type(mats) == "table" then
+        for k, v in pairs(mats) do
+            copy[k] = v
+        end
+    end
+    return copy
+end
+
+local function CopyBracketsTable(brackets)
+    local copy = {}
+    if type(brackets) == "table" then
+        for k, bs in pairs(brackets) do
+            if type(bs) == "table" then
+                copy[k] = {
+                    items = bs.items or 0,
+                    spend = bs.spend or 0,
+                    grossValue = bs.grossValue or 0,
+                }
+            end
+        end
+    end
+    return copy
+end
+
+------------------------------------------------------------
+-- 2. Session State, Unified FIFO Queue & Bracket Stats
+------------------------------------------------------------
+local session = {
+    active = false,
+    itemsBought = 0,
+    mailSpend = 0,
+    salvagerCost = 0,
+    includeSalvager = true,
+    mats = {},
+    mailQueue = {},    -- unified FIFO array of { itemID, name, baseName, cost, bracket }
+    bracketStats = {}, -- bracketName -> { items, spend, grossValue }
+    deQueue = {},      -- FIFO queue of { bracket, cost, timestamp, firstLootTime }
+    pendingLoot = {},  -- buffer if CHAT_MSG_LOOT arrives before BAG_UPDATE_DELAYED
+    startTime = nil,
+    elapsed = 0,
+    warned2m = false,
+    warned1m = false,
+    warned0m = false,
+    hadSalvagerBuff = false,
+    lastBuffSoundWarn = nil,
+    lastBuffChatWarn = nil,
+}
+
+local BUFF_SOUND_THROTTLE = 2.5
+local BUFF_CHAT_THROTTLE = 9.0
+
+local function ResetSession()
+    session.active = false
+    session.itemsBought = 0
+    session.mailSpend = 0
+    session.salvagerCost = 0
+    session.mats = {}
+    session.mailQueue = {}
+    session.bracketStats = {}
+    session.deQueue = {}
+    session.pendingLoot = {}
+    session.startTime = nil
+    session.elapsed = 0
+    session.warned2m = false
+    session.warned1m = false
+    session.warned0m = false
+    session.hadSalvagerBuff = false
+    session.lastBuffSoundWarn = nil
+    session.lastBuffChatWarn = nil
+end
+
+local function ResetTimerOnly()
+    session.elapsed = 0
+    session.warned2m = false
+    session.warned1m = false
+    session.warned0m = false
+    if session.active then
+        if session.includeSalvager then
+            session.startTime = HasSalvagerBuff() and GetTime() or nil
+        else
+            session.startTime = GetTime()
+        end
+    else
+        session.startTime = nil
+    end
+end
+
+local function GetSessionElapsed()
+    if session.active and session.startTime then
+        return GetTime() - session.startTime
+    end
+    return session.elapsed or 0
+end
+
+local function GetTotalDisenchantedItems(bracketsTbl)
+    local tbl = bracketsTbl or session.bracketStats
+    local total = 0
+    if type(tbl) == "table" then
+        for _, bs in pairs(tbl) do
+            total = total + (bs.items or 0)
+        end
+    end
+    return total
+end
+
+local function GetBracketMetricsFromData(bracketsTbl, bracketName, totalDEItems, activeSalvCost)
+    if type(bracketsTbl) ~= "table" then return nil end
+    local bs = bracketsTbl[bracketName]
+    if not bs or (bs.items or 0) <= 0 then return nil end
+
+    local salvShare = (totalDEItems > 0) and math.floor(((activeSalvCost or 0) * (bs.items / totalDEItems)) + 0.5) or 0
+    local spend = (bs.spend or 0) + salvShare
+    local netReturn = math.floor((bs.grossValue or 0) * 0.95)
+    local netProfit = netReturn - spend
+    local spendPerItem = spend / bs.items
+    local netPerItem = netReturn / bs.items
+    local profitPerItem = netProfit / bs.items
+
+    return {
+        items = bs.items,
+        spend = spend,
+        grossValue = bs.grossValue or 0,
+        netReturn = netReturn,
+        netProfit = netProfit,
+        spendPerItem = spendPerItem,
+        netPerItem = netPerItem,
+        profitPerItem = profitPerItem,
+    }
+end
+
+local function GetBracketMetrics(bracketName, totalDEItems)
+    local activeSalvCost = session.includeSalvager and session.salvagerCost or 0
+    return GetBracketMetricsFromData(session.bracketStats, bracketName, totalDEItems, activeSalvCost)
+end
+
+local function DetectPrimaryBracketFromData(bracketsTbl, matsTbl)
+    local bestBracket, bestCount = nil, 0
+    if type(bracketsTbl) == "table" then
+        for _, bName in ipairs(BRACKET_ORDER) do
+            local bs = bracketsTbl[bName]
+            if bs and (bs.items or 0) > bestCount then
+                bestBracket = bName
+                bestCount = bs.items
+            end
+        end
+    end
+    if bestBracket then return bestBracket end
+
+    matsTbl = matsTbl or {}
+    local soul = matsTbl[MATS.SOUL_DUST] or 0
+    local vision = matsTbl[MATS.VISION_DUST] or 0
+    local dream = matsTbl[MATS.DREAM_DUST] or 0
+    local illusion = matsTbl[MATS.ILLUSION_DUST] or 0
+
+    local best, count = "Mixed", 0
+    if soul > count then best, count = "21-30", soul end
+    if vision > count then
+        best = (matsTbl[MATS.L_NETHER] or 0) > (matsTbl[MATS.G_MYSTIC] or 0) and "36-40" or "31-35"
+        count = vision
+    end
+    if dream > count then
+        best = (matsTbl[MATS.L_ETERNAL] or 0) > (matsTbl[MATS.G_NETHER] or 0) and "46-50" or "41-45"
+        count = dream
+    end
+    if illusion > count then best, count = "51-60", illusion end
+    return best
+end
+
+local function DetectPrimaryBracket()
+    return DetectPrimaryBracketFromData(session.bracketStats, session.mats)
+end
+
+local function ComputeMatsGrossValue(matsTbl)
+    local gross = 0
+    if type(matsTbl) == "table" then
+        for itemID, count in pairs(matsTbl) do
+            gross = gross + (GetMaterialPrice(itemID) * count)
+        end
+    end
+    return gross
+end
+
+local function ComputeBankedMatsValue()
+    local grossTotal = 0
+    local breakdown = {}
+    for itemID, name in pairs(MAT_NAMES) do
+        local _, _, bankCount = GetOwnedMatCounts(itemID)
+        if bankCount > 0 then
+            local unitPrice = GetMaterialPrice(itemID)
+            local val = bankCount * unitPrice
+            grossTotal = grossTotal + val
+            table.insert(breakdown, {
+                id = itemID,
+                name = name,
+                count = bankCount,
+                value = val,
+            })
+        end
+    end
+    table.sort(breakdown, function(a, b)
+        if a.value ~= b.value then
+            return a.value > b.value
+        end
+        return (a.name or "") < (b.name or "")
+    end)
+    return grossTotal, math.floor(grossTotal * 0.95), breakdown
+end
+
+local function GetHistoryEntryMetrics(entry)
+    local items = entry.items or 0
+    local spend = entry.spend or 0
+    local mailSpend = entry.mailSpend or spend
+    local salvagerCost = entry.salvagerCost or 0
+    local grossMats = entry.grossMats
+    if not grossMats then
+        grossMats = ComputeMatsGrossValue(entry.mats)
+    end
+    local netMats = entry.netMats or math.floor(grossMats * 0.95)
+    local profit = netMats - spend
+    local roi = (spend > 0) and ((profit / spend) * 100) or 0
+    local bracket = entry.bracket or DetectPrimaryBracketFromData(entry.brackets, entry.mats)
+
+    return {
+        timestamp = entry.timestamp or "",
+        duration = entry.duration or "--:--",
+        bracket = bracket,
+        items = items,
+        mailSpend = mailSpend,
+        salvagerCost = salvagerCost,
+        spend = spend,
+        grossMats = grossMats,
+        netMats = netMats,
+        profit = profit,
+        roi = roi,
+        mats = entry.mats or {},
+        brackets = entry.brackets or {},
+    }
+end
+
+------------------------------------------------------------
+-- 3. UI Construction (Movable, 3 Tabs)
+------------------------------------------------------------
+frame:SetSize(800, 540)
+frame:SetPoint("CENTER")
+frame:SetBackdrop({
+    bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+    edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+    tile = true, tileSize = 32, edgeSize = 24,
+    insets = { left = 6, right = 6, top = 6, bottom = 6 }
+})
+frame:SetMovable(true)
+frame:EnableMouse(true)
+frame:RegisterForDrag("LeftButton")
+frame:SetScript("OnDragStart", frame.StartMoving)
+frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
+frame:Hide()
+
+local title = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
+title:SetPoint("TOP", 0, -14)
+title:SetText("Arcane Salvager Tracker  |cff888888v" .. ADDON_VERSION .. "|r")
+
+local closeBtn = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
+closeBtn:SetPoint("TOPRIGHT", -4, -4)
+
+-- Tab Buttons
+local tabSniperBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+tabSniperBtn:SetSize(130, 24)
+tabSniperBtn:SetPoint("TOPLEFT", 16, -40)
+tabSniperBtn:SetText("Market Prices")
+
+local tabSessionBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+tabSessionBtn:SetSize(130, 24)
+tabSessionBtn:SetPoint("LEFT", tabSniperBtn, "RIGHT", 8, 0)
+tabSessionBtn:SetText("Batch Session")
+
+local tabHistoryBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+tabHistoryBtn:SetSize(110, 24)
+tabHistoryBtn:SetPoint("LEFT", tabSessionBtn, "RIGHT", 8, 0)
+tabHistoryBtn:SetText("History")
+
+local refreshBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+refreshBtn:SetSize(100, 24)
+refreshBtn:SetPoint("TOPRIGHT", -16, -40)
+refreshBtn:SetText("Refresh AH")
+
+-- Containers
+local sniperPanel = CreateFrame("Frame", nil, frame)
+sniperPanel:SetPoint("TOPLEFT", 16, -72)
+sniperPanel:SetPoint("BOTTOMRIGHT", -16, 16)
+
+local sessionPanel = CreateFrame("Frame", nil, frame)
+sessionPanel:SetPoint("TOPLEFT", 16, -72)
+sessionPanel:SetPoint("BOTTOMRIGHT", -16, 16)
+sessionPanel:Hide()
+
+local historyPanel = CreateFrame("Frame", nil, frame)
+historyPanel:SetPoint("TOPLEFT", 16, -72)
+historyPanel:SetPoint("BOTTOMRIGHT", -16, 16)
+historyPanel:Hide()
+
+-- Left Column: Live Material Prices + Alert Badge
+local matHeaderName = sniperPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+matHeaderName:SetPoint("TOPLEFT", 4, 0)
+matHeaderName:SetText("Enchanting Material")
+
+local matHeaderPrice = sniperPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+matHeaderPrice:SetPoint("TOPLEFT", 164, 0)
+matHeaderPrice:SetWidth(68)
+matHeaderPrice:SetJustifyH("RIGHT")
+matHeaderPrice:SetText("AH Price")
+
+local matHeaderAlert = sniperPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+matHeaderAlert:SetPoint("TOPLEFT", 240, 0)
+matHeaderAlert:SetWidth(92)
+matHeaderAlert:SetJustifyH("LEFT")
+matHeaderAlert:SetText("Signal")
+
+local OpenPriceGraph
+local matRows = {}
+for i, m in ipairs(PRICE_DISPLAY_LIST) do
+    local y = -20 * i - 2
+    local nameFS = sniperPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    nameFS:SetPoint("TOPLEFT", 4, y)
+    nameFS:SetWidth(158)
+    nameFS:SetJustifyH("LEFT")
+    nameFS:SetText(m.color .. m.name .. "|r")
+
+    local nameBtn = CreateFrame("Button", nil, sniperPanel)
+    nameBtn:SetPoint("TOPLEFT", nameFS, "TOPLEFT", -2, 2)
+    nameBtn:SetPoint("BOTTOMRIGHT", nameFS, "BOTTOMRIGHT", 2, -2)
+    local hl = nameBtn:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetAllPoints()
+    hl:SetColorTexture(1, 1, 1, 0.12)
+    nameBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(m.color .. m.name .. "|r", 1, 1, 1)
+        GameTooltip:AddLine("Click to view price history", 0.8, 0.8, 0.8)
+        GameTooltip:Show()
+    end)
+    nameBtn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+    nameBtn:SetScript("OnClick", function()
+        if OpenPriceGraph then
+            OpenPriceGraph(m.id, m.name, m.color)
+        end
+    end)
+
+    local priceFS = sniperPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    priceFS:SetPoint("TOPLEFT", 164, y)
+    priceFS:SetWidth(68)
+    priceFS:SetJustifyH("RIGHT")
+
+    local alertFS = sniperPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    alertFS:SetPoint("TOPLEFT", 240, y)
+    alertFS:SetWidth(92)
+    alertFS:SetJustifyH("LEFT")
+
+    local row = { id = m.id, name = m.name, color = m.color, priceFS = priceFS, alertFS = alertFS }
+
+    local alertHover = CreateFrame("Frame", nil, sniperPanel)
+    alertHover:SetPoint("TOPLEFT", alertFS, "TOPLEFT", -2, 2)
+    alertHover:SetPoint("BOTTOMRIGHT", alertFS, "BOTTOMRIGHT", 2, -2)
+    alertHover:EnableMouse(true)
+    alertHover:SetScript("OnEnter", function(self)
+        local info = row.signalInfo
+        if not info or not info.kind then return end
+
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        local kindLabel = (info.kind == "HOLD") and "|cffff3333HOLD Signal|r" or "|cff00ff00SELL Signal|r"
+        GameTooltip:SetText(row.name .. " — " .. kindLabel, 1, 1, 1)
+        GameTooltip:AddDoubleLine("Live AH Price:", FormatSilver(info.price), 0.85, 0.85, 0.85, 1, 1, 1)
+
+        local srcLabel = (info.baselineSrc and info.baselineSrc ~= "") and ("Baseline (" .. info.baselineSrc .. "):") or "Baseline:"
+        GameTooltip:AddDoubleLine(srcLabel, FormatSilver(info.baseline), 0.85, 0.85, 0.85, 1, 1, 1)
+
+        local deltaCopper = info.price - info.baseline
+        local diffStr
+        if info.kind == "HOLD" then
+            local belowPct = math.floor((100 - info.ratioPct) + 0.5)
+            diffStr = string.format("|cffff3333-%d%% (%s)|r", belowPct, FormatSignedSilver(deltaCopper))
+        else
+            local abovePct = math.floor((info.ratioPct - 100) + 0.5)
+            diffStr = string.format("|cff00ff00+%d%% (%s)|r", abovePct, FormatSignedSilver(deltaCopper))
+        end
+        GameTooltip:AddDoubleLine("Difference:", diffStr, 0.85, 0.85, 0.85, 1, 1, 1)
+
+        if info.kind == "HOLD" then
+            GameTooltip:AddLine(string.format("Triggered: <= %d%% of baseline (Wait for rebound)", info.lowPct), 1, 0.5, 0.5, true)
+        else
+            GameTooltip:AddLine(string.format("Triggered: >= %d%% of baseline (Good time to sell)", info.highPct), 0.5, 1, 0.5, true)
+        end
+        local totalOwned, bagOwned, bankOwned = GetOwnedMatCounts(row.id)
+        if totalOwned > 0 then
+            GameTooltip:AddDoubleLine("Owned:", string.format("%d (Bags: %d, Bank: %d)", totalOwned, bagOwned, bankOwned), 0.85, 0.85, 0.85, 1, 1, 1)
+        end
+        GameTooltip:Show()
+    end)
+    alertHover:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+
+    matRows[i] = row
+end
+
+-- Vertical Divider
+local divider = sniperPanel:CreateTexture(nil, "ARTWORK")
+divider:SetColorTexture(0.5, 0.5, 0.5, 0.35)
+divider:SetSize(1, 340)
+divider:SetPoint("TOPLEFT", 336, 0)
+
+-- Right Column: Summary Footer & Banked Value (Optional modules may populate above)
+local sniperFooter = sniperPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+sniperFooter:SetPoint("TOPLEFT", 350, -4)
+sniperFooter:SetWidth(410)
+sniperFooter:SetJustifyH("LEFT")
+
+local bankValueText = sniperPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+bankValueText:SetPoint("TOPLEFT", sniperFooter, "BOTTOMLEFT", 0, -8)
+bankValueText:SetWidth(410)
+bankValueText:SetJustifyH("LEFT")
+
+local bankValueHover = CreateFrame("Frame", nil, sniperPanel)
+bankValueHover:SetPoint("TOPLEFT", bankValueText, "TOPLEFT", -2, 2)
+bankValueHover:SetPoint("BOTTOMRIGHT", bankValueText, "BOTTOMRIGHT", 2, -2)
+bankValueHover:EnableMouse(true)
+bankValueHover:SetScript("OnEnter", function(self)
+    local grossTotal, netTotal, breakdown = ComputeBankedMatsValue()
+    if #breakdown == 0 then return end
+
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText("Banked Enchanting Materials", 1, 0.82, 0)
+    for _, item in ipairs(breakdown) do
+        GameTooltip:AddDoubleLine(
+            string.format("%dx %s", item.count, item.name),
+            FormatMoney(item.value),
+            0.85, 0.85, 0.85, 1, 1, 1
+        )
+    end
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddDoubleLine("Gross Total:", FormatMoney(grossTotal), 1, 0.82, 0, 1, 1, 1)
+    GameTooltip:AddDoubleLine("Net (Post-5%):", FormatMoney(netTotal), 0.3, 1, 0.3, 1, 1, 1)
+    GameTooltip:Show()
+end)
+bankValueHover:SetScript("OnLeave", function()
+    GameTooltip:Hide()
+end)
+
+local bottomHint = sniperPanel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+bottomHint:SetPoint("BOTTOMLEFT", 4, 2)
+bottomHint:SetText("Commands: /st low 85 | /st high 120 | /st target <name> <silver|clear>   •   Sound alerts on >= High% for mats in bags/bank.")
+
+local bankAlertText = sniperPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+bankAlertText:SetPoint("BOTTOMLEFT", bottomHint, "TOPLEFT", 0, 8)
+bankAlertText:SetWidth(756)
+bankAlertText:SetJustifyH("LEFT")
+bankAlertText:Hide()
+
+-- Internal extension hooks for optional local modules
+ns.MATS = MATS
+ns.sniperPanel = sniperPanel
+ns.sniperFooter = sniperFooter
+ns.tabSniperBtn = tabSniperBtn
+ns.GetMaterialPrice = GetMaterialPrice
+ns.FormatSilver = FormatSilver
+ns.sniperHooks = {}
+
+-- Session Panel Controls
+local startBtn = CreateFrame("Button", nil, sessionPanel, "UIPanelButtonTemplate")
+startBtn:SetSize(95, 26)
+startBtn:SetPoint("TOPLEFT", 4, 0)
+startBtn:SetText("Start Batch")
+
+local stopBtn = CreateFrame("Button", nil, sessionPanel, "UIPanelButtonTemplate")
+stopBtn:SetSize(95, 26)
+stopBtn:SetPoint("LEFT", startBtn, "RIGHT", 6, 0)
+stopBtn:SetText("Stop Batch")
+stopBtn:Disable()
+
+local resetBtn = CreateFrame("Button", nil, sessionPanel, "UIPanelButtonTemplate")
+resetBtn:SetSize(68, 26)
+resetBtn:SetPoint("LEFT", stopBtn, "RIGHT", 6, 0)
+resetBtn:SetText("Reset")
+
+local exportBtn = CreateFrame("Button", nil, sessionPanel, "UIPanelButtonTemplate")
+exportBtn:SetSize(105, 26)
+exportBtn:SetPoint("LEFT", resetBtn, "RIGHT", 6, 0)
+exportBtn:SetText("Export Sheet")
+
+local salvCheck = CreateFrame("CheckButton", "SalvagerTrackerSalvCheck", sessionPanel, "UICheckButtonTemplate")
+salvCheck:SetPoint("LEFT", exportBtn, "RIGHT", 12, 0)
+salvCheck:SetChecked(true)
+local salvCheckText = _G[salvCheck:GetName() .. "Text"]
+if salvCheckText then
+    salvCheckText:SetText("Include Salvager")
+end
+
+local statusText = sessionPanel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+statusText:SetPoint("TOPLEFT", 4, -34)
+
+local buffStatusText = sessionPanel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+buffStatusText:SetPoint("TOPRIGHT", -6, -34)
+buffStatusText:SetJustifyH("RIGHT")
+
+local statsText = sessionPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+statsText:SetPoint("TOPLEFT", 4, -56)
+statsText:SetWidth(350)
+statsText:SetJustifyH("LEFT")
+
+local matsText = sessionPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+matsText:SetPoint("TOPLEFT", 380, -56)
+matsText:SetWidth(370)
+matsText:SetJustifyH("LEFT")
+
+-- Per-Bracket Profit Breakdown Section
+local bracketUI = {}
+bracketUI.divider = sessionPanel:CreateTexture(nil, "ARTWORK")
+bracketUI.divider:SetColorTexture(0.5, 0.5, 0.5, 0.35)
+bracketUI.divider:SetSize(758, 1)
+bracketUI.divider:SetPoint("TOPLEFT", 4, -184)
+
+bracketUI.title = sessionPanel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+bracketUI.title:SetPoint("TOPLEFT", 4, -194)
+bracketUI.title:SetText("Profit by Bracket")
+
+local function MakeBracketHeader(x, width, align, label)
+    local fs = sessionPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    fs:SetPoint("TOPLEFT", x, -212)
+    fs:SetWidth(width)
+    fs:SetJustifyH(align)
+    fs:SetText(label)
+    return fs
+end
+
+bracketUI.headers = {
+    MakeBracketHeader(4,   56,  "LEFT",  "Bracket"),
+    MakeBracketHeader(64,  44,  "RIGHT", "Items"),
+    MakeBracketHeader(116, 206, "RIGHT", "Spend (Per Item)"),
+    MakeBracketHeader(330, 206, "RIGHT", "Net Post-5% (Per Item)"),
+    MakeBracketHeader(544, 218, "RIGHT", "Net Profit (Per Item)"),
+}
+
+bracketUI.emptyText = sessionPanel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+bracketUI.emptyText:SetPoint("TOPLEFT", 4, -230)
+bracketUI.emptyText:SetText("No disenchants recorded yet. Loot AH mail & start disenchanting to populate per-bracket profit.")
+
+bracketUI.rows = {}
+for i = 1, #BRACKET_ORDER do
+    local y = -214 - (15 * i)
+    local row = {}
+
+    row.bracket = sessionPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.bracket:SetPoint("TOPLEFT", 4, y)
+    row.bracket:SetWidth(56)
+    row.bracket:SetJustifyH("LEFT")
+
+    row.items = sessionPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.items:SetPoint("TOPLEFT", 64, y)
+    row.items:SetWidth(44)
+    row.items:SetJustifyH("RIGHT")
+
+    row.spend = sessionPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.spend:SetPoint("TOPLEFT", 116, y)
+    row.spend:SetWidth(206)
+    row.spend:SetJustifyH("RIGHT")
+
+    row.net = sessionPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.net:SetPoint("TOPLEFT", 330, y)
+    row.net:SetWidth(206)
+    row.net:SetJustifyH("RIGHT")
+
+    row.profit = sessionPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.profit:SetPoint("TOPLEFT", 544, y)
+    row.profit:SetWidth(218)
+    row.profit:SetJustifyH("RIGHT")
+
+    bracketUI.rows[i] = row
+end
+
+-- Horizontal Divider above Timer (Anchored to Bottom of sessionPanel)
+local timerDivider = sessionPanel:CreateTexture(nil, "ARTWORK")
+timerDivider:SetColorTexture(0.5, 0.5, 0.5, 0.35)
+timerDivider:SetSize(758, 1)
+timerDivider:SetPoint("BOTTOMLEFT", 4, 92)
+
+-- Timer / Stopwatch Section
+local timerHeaderLeft = sessionPanel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+timerHeaderLeft:SetPoint("BOTTOMLEFT", 4, 72)
+timerHeaderLeft:SetText("Arcane Salvager Timer (15:00)")
+
+local timerHeaderRight = sessionPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+timerHeaderRight:SetPoint("BOTTOMRIGHT", -6, 72)
+timerHeaderRight:SetText("Elapsed: 00:00  |  Remaining: 15:00")
+
+local timerBarBg = CreateFrame("Frame", nil, sessionPanel, "BackdropTemplate")
+timerBarBg:SetSize(758, 26)
+timerBarBg:SetPoint("BOTTOMLEFT", 4, 38)
+timerBarBg:SetBackdrop({
+    bgFile = "Interface\\Buttons\\WHITE8x8",
+    edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+    tile = false, edgeSize = 12,
+    insets = { left = 2, right = 2, top = 2, bottom = 2 }
+})
+timerBarBg:SetBackdropColor(0.08, 0.08, 0.08, 0.9)
+timerBarBg:SetBackdropBorderColor(0.45, 0.45, 0.45, 0.9)
+
+local timerBar = CreateFrame("StatusBar", nil, timerBarBg)
+timerBar:SetPoint("TOPLEFT", 3, -3)
+timerBar:SetPoint("BOTTOMRIGHT", -3, 3)
+timerBar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+timerBar:SetMinMaxValues(0, SALVAGER_DURATION)
+timerBar:SetValue(SALVAGER_DURATION)
+timerBar:SetStatusBarColor(0.15, 0.75, 0.25)
+
+local timerBarText = timerBar:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+timerBarText:SetPoint("CENTER")
+timerBarText:SetText("Ready — Click Start Batch when you drop your Salvager")
+
+local paceText = sessionPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+paceText:SetPoint("BOTTOMLEFT", 4, 10)
+paceText:SetWidth(580)
+paceText:SetJustifyH("LEFT")
+paceText:SetText("Pace: -- items/min  |  Alerts at 2:00, 1:00, and 0:00")
+
+local resetTimerBtn = CreateFrame("Button", nil, sessionPanel, "UIPanelButtonTemplate")
+resetTimerBtn:SetSize(150, 24)
+resetTimerBtn:SetPoint("BOTTOMRIGHT", -6, 4)
+resetTimerBtn:SetText("Reset Timer (15:00)")
+
+------------------------------------------------------------
+-- 3B. History Panel UI (Grouped in one table for clean locals)
+------------------------------------------------------------
+local historyUI = {
+    page = 1,
+    perPage = 12,
+    rows = {},
+}
+
+historyUI.summaryText = historyPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+historyUI.summaryText:SetPoint("TOPLEFT", 4, 0)
+historyUI.summaryText:SetWidth(635)
+historyUI.summaryText:SetJustifyH("LEFT")
+
+historyUI.exportAllBtn = CreateFrame("Button", nil, historyPanel, "UIPanelButtonTemplate")
+historyUI.exportAllBtn:SetSize(108, 24)
+historyUI.exportAllBtn:SetPoint("TOPRIGHT", -4, -2)
+historyUI.exportAllBtn:SetText("Export All")
+
+historyUI.topDivider = historyPanel:CreateTexture(nil, "ARTWORK")
+historyUI.topDivider:SetColorTexture(0.5, 0.5, 0.5, 0.35)
+historyUI.topDivider:SetSize(758, 1)
+historyUI.topDivider:SetPoint("TOPLEFT", 4, -40)
+
+local function MakeHistoryHeader(x, width, align, label)
+    local fs = historyPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    fs:SetPoint("TOPLEFT", x, -48)
+    fs:SetWidth(width)
+    fs:SetJustifyH(align)
+    fs:SetText(label)
+    return fs
+end
+
+historyUI.headers = {
+    idx     = MakeHistoryHeader(4,   28,  "LEFT",   "#"),
+    date    = MakeHistoryHeader(34,  112, "LEFT",   "Date / Time"),
+    bracket = MakeHistoryHeader(150, 48,  "LEFT",   "Bracket"),
+    items   = MakeHistoryHeader(200, 42,  "RIGHT",  "Items"),
+    spend   = MakeHistoryHeader(248, 96,  "RIGHT",  "Spend"),
+    net     = MakeHistoryHeader(350, 96,  "RIGHT",  "Net Return"),
+    profit  = MakeHistoryHeader(452, 186, "RIGHT",  "Net Profit (ROI)"),
+    actions = MakeHistoryHeader(646, 114, "CENTER", "Actions"),
+}
+
+historyUI.emptyText = historyPanel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+historyUI.emptyText:SetPoint("TOPLEFT", 4, -74)
+historyUI.emptyText:SetText("No saved batches yet. Click 'Stop Batch' on the Batch Session tab to save a run to history.")
+
+for i = 1, historyUI.perPage do
+    local y = -48 - (26 * i)
+    local row = {}
+
+    row.idx = historyPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.idx:SetPoint("TOPLEFT", 4, y)
+    row.idx:SetWidth(28)
+    row.idx:SetJustifyH("LEFT")
+
+    row.date = historyPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.date:SetPoint("TOPLEFT", 34, y)
+    row.date:SetWidth(112)
+    row.date:SetJustifyH("LEFT")
+
+    row.bracket = historyPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.bracket:SetPoint("TOPLEFT", 150, y)
+    row.bracket:SetWidth(48)
+    row.bracket:SetJustifyH("LEFT")
+
+    row.items = historyPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.items:SetPoint("TOPLEFT", 200, y)
+    row.items:SetWidth(42)
+    row.items:SetJustifyH("RIGHT")
+
+    row.spend = historyPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.spend:SetPoint("TOPLEFT", 248, y)
+    row.spend:SetWidth(96)
+    row.spend:SetJustifyH("RIGHT")
+
+    row.net = historyPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.net:SetPoint("TOPLEFT", 350, y)
+    row.net:SetWidth(96)
+    row.net:SetJustifyH("RIGHT")
+
+    row.profit = historyPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.profit:SetPoint("TOPLEFT", 452, y)
+    row.profit:SetWidth(186)
+    row.profit:SetJustifyH("RIGHT")
+
+    row.exportBtn = CreateFrame("Button", nil, historyPanel, "UIPanelButtonTemplate")
+    row.exportBtn:SetSize(60, 20)
+    row.exportBtn:SetPoint("TOPLEFT", 648, y + 4)
+    row.exportBtn:SetText("Export")
+
+    row.delBtn = CreateFrame("Button", nil, historyPanel, "UIPanelButtonTemplate")
+    row.delBtn:SetSize(46, 20)
+    row.delBtn:SetPoint("LEFT", row.exportBtn, "RIGHT", 4, 0)
+    row.delBtn:SetText("Del")
+
+    historyUI.rows[i] = row
+end
+
+historyUI.bottomDivider = historyPanel:CreateTexture(nil, "ARTWORK")
+historyUI.bottomDivider:SetColorTexture(0.5, 0.5, 0.5, 0.35)
+historyUI.bottomDivider:SetSize(758, 1)
+historyUI.bottomDivider:SetPoint("BOTTOMLEFT", 4, 38)
+
+historyUI.hintText = historyPanel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+historyUI.hintText:SetPoint("BOTTOMLEFT", 4, 10)
+historyUI.hintText:SetText("Saved automatically when clicking Stop Batch. Newest runs shown first.")
+
+historyUI.nextBtn = CreateFrame("Button", nil, historyPanel, "UIPanelButtonTemplate")
+historyUI.nextBtn:SetSize(72, 24)
+historyUI.nextBtn:SetPoint("BOTTOMRIGHT", -4, 4)
+historyUI.nextBtn:SetText("Next >")
+
+historyUI.pageText = historyPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+historyUI.pageText:SetPoint("RIGHT", historyUI.nextBtn, "LEFT", -10, 0)
+historyUI.pageText:SetText("Page 1 / 1")
+
+historyUI.prevBtn = CreateFrame("Button", nil, historyPanel, "UIPanelButtonTemplate")
+historyUI.prevBtn:SetSize(72, 24)
+historyUI.prevBtn:SetPoint("RIGHT", historyUI.pageText, "LEFT", -10, 0)
+historyUI.prevBtn:SetText("< Prev")
+
+------------------------------------------------------------
+-- 3C. Export Popup Window (TSV / CSV for Google Sheets)
+------------------------------------------------------------
+local exportFrame = CreateFrame("Frame", "SalvagerTrackerExportFrame", UIParent, "BackdropTemplate")
+exportFrame:SetSize(560, 240)
+exportFrame:SetPoint("CENTER")
+exportFrame:SetFrameStrata("DIALOG")
+exportFrame:SetBackdrop({
+    bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+    edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+    tile = true, tileSize = 32, edgeSize = 24,
+    insets = { left = 6, right = 6, top = 6, bottom = 6 }
+})
+exportFrame:SetMovable(true)
+exportFrame:EnableMouse(true)
+exportFrame:RegisterForDrag("LeftButton")
+exportFrame:SetScript("OnDragStart", exportFrame.StartMoving)
+exportFrame:SetScript("OnDragStop", exportFrame.StopMovingOrSizing)
+exportFrame:Hide()
+
+local exportTitle = exportFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
+exportTitle:SetPoint("TOP", 0, -14)
+exportTitle:SetText("Export Batch for Google Sheet")
+
+local exportHint = exportFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+exportHint:SetPoint("TOPLEFT", 18, -40)
+exportHint:SetWidth(524)
+exportHint:SetJustifyH("LEFT")
+exportHint:SetText("Press Ctrl+C to copy. Click Column B (Date) on the next blank row of 'Batch Tracker' and press Ctrl+V.")
+
+local exportBoxBg = CreateFrame("Frame", nil, exportFrame, "BackdropTemplate")
+exportBoxBg:SetPoint("TOPLEFT", 16, -72)
+exportBoxBg:SetPoint("BOTTOMRIGHT", -16, 48)
+exportBoxBg:SetBackdrop({
+    bgFile = "Interface\\Buttons\\WHITE8x8",
+    edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+    tile = false, edgeSize = 12,
+    insets = { left = 3, right = 3, top = 3, bottom = 3 }
+})
+exportBoxBg:SetBackdropColor(0.05, 0.05, 0.05, 0.95)
+exportBoxBg:SetBackdropBorderColor(0.5, 0.5, 0.5, 0.9)
+
+local exportEditBox = CreateFrame("EditBox", nil, exportBoxBg)
+exportEditBox:SetPoint("TOPLEFT", 8, -8)
+exportEditBox:SetPoint("BOTTOMRIGHT", -8, 8)
+exportEditBox:SetMultiLine(true)
+exportEditBox:SetFontObject("ChatFontNormal")
+exportEditBox:SetAutoFocus(false)
+exportEditBox:SetScript("OnEscapePressed", function() exportFrame:Hide() end)
+
+local exportUseCSV = false
+local exportState = { mode = "session", historyIndex = nil }
+
+local exportFormatBtn = CreateFrame("Button", nil, exportFrame, "UIPanelButtonTemplate")
+exportFormatBtn:SetSize(195, 24)
+exportFormatBtn:SetPoint("BOTTOMLEFT", 16, 14)
+exportFormatBtn:SetText("Format: TSV (Direct Paste)")
+
+local exportCloseBtn = CreateFrame("Button", nil, exportFrame, "UIPanelButtonTemplate")
+exportCloseBtn:SetSize(90, 24)
+exportCloseBtn:SetPoint("BOTTOMRIGHT", -16, 14)
+exportCloseBtn:SetText("Close")
+exportCloseBtn:SetScript("OnClick", function() exportFrame:Hide() end)
+
+local function BuildBracketSummaryFromData(bracketsTbl, activeSalvCost)
+    local totalDE = GetTotalDisenchantedItems(bracketsTbl)
+    local parts = {}
+    for _, bName in ipairs(BRACKET_ORDER) do
+        local m = GetBracketMetricsFromData(bracketsTbl, bName, totalDE, activeSalvCost)
+        if m then
+            local sign = m.netProfit >= 0 and "+" or "-"
+            table.insert(parts, string.format("%s: %d items (%s%.2fg)", bName, m.items, sign, math.abs(m.netProfit) / 10000))
+        end
+    end
+    return table.concat(parts, " | ")
+end
+
+local function BuildExportLine(rec)
+    local noteParts = {}
+    if type(rec.mats) == "table" then
+        for itemID, count in pairs(rec.mats) do
+            table.insert(noteParts, string.format("%dx %s", count, MAT_NAMES[itemID] or itemID))
+        end
+    end
+    table.sort(noteParts)
+
+    local totalSpend = rec.mailSpend + rec.salvagerCost
+    local profit = rec.netMats - totalSpend
+    local roi = (totalSpend > 0) and ((profit / totalSpend) * 100) or 0
+
+    local bracketSummary = ns.isPro and BuildBracketSummaryFromData(rec.brackets, rec.salvagerCost) or ""
+    local matSummary = (#noteParts > 0) and table.concat(noteParts, ", ") or "No mats"
+    local elapsedStr = rec.duration or "--:--"
+
+    local notes
+    if bracketSummary ~= "" then
+        notes = string.format("%s (%s); %s", bracketSummary, elapsedStr, matSummary)
+    else
+        notes = string.format("%d items (%s); %s", rec.items, elapsedStr, matSummary)
+    end
+
+    if exportUseCSV then
+        notes = '"' .. notes:gsub('"', '""') .. '"'
+    end
+
+    local dateStr = rec.dateStr or date("%Y-%m-%d")
+    local bracketField = ns.isPro and (rec.bracket or "Mixed") or ""
+    local fields = {
+        dateStr,
+        bracketField,
+        tostring(rec.items or 0),
+        string.format("%.2f", (rec.mailSpend or 0) / 10000),
+        string.format("%.2f", (rec.salvagerCost or 0) / 10000),
+        string.format("%.2f", (rec.grossMats or 0) / 10000),
+        string.format("%.2f", (rec.netMats or 0) / 10000),
+        string.format("%.2f", profit / 10000),
+        string.format("%.1f%%", roi),
+        "",
+        notes,
+    }
+
+    local sep = exportUseCSV and "," or "\t"
+    return table.concat(fields, sep)
+end
+
+local function BuildExportString()
+    EnsureDB()
+    if exportState.mode == "history" and exportState.historyIndex then
+        local entry = SalvagerTrackerDB.history[exportState.historyIndex]
+        if not entry then return "" end
+        local m = GetHistoryEntryMetrics(entry)
+        m.dateStr = (m.timestamp ~= "" and m.timestamp:sub(1, 10)) or date("%Y-%m-%d")
+        return BuildExportLine(m)
+
+    elseif exportState.mode == "history_all" then
+        local lines = {}
+        for _, entry in ipairs(SalvagerTrackerDB.history) do
+            local m = GetHistoryEntryMetrics(entry)
+            m.dateStr = (m.timestamp ~= "" and m.timestamp:sub(1, 10)) or date("%Y-%m-%d")
+            table.insert(lines, BuildExportLine(m))
+        end
+        return table.concat(lines, "\n")
+    end
+
+    -- Default: live Batch Session
+    local grossMats = ComputeMatsGrossValue(session.mats)
+    local activeSalvCost = session.includeSalvager and session.salvagerCost or 0
+    local exportedItems = GetTotalDisenchantedItems()
+    if exportedItems <= 0 then
+        exportedItems = session.itemsBought
+    end
+
+    return BuildExportLine({
+        dateStr = date("%Y-%m-%d"),
+        duration = FormatTime(GetSessionElapsed()),
+        bracket = DetectPrimaryBracket(),
+        items = exportedItems,
+        mailSpend = session.mailSpend,
+        salvagerCost = activeSalvCost,
+        grossMats = grossMats,
+        netMats = math.floor(grossMats * 0.95),
+        mats = session.mats,
+        brackets = session.bracketStats,
+    })
+end
+
+local function RefreshExportBox()
+    if exportState.mode == "history_all" then
+        exportTitle:SetText("Export All Saved Batches")
+    elseif exportState.mode == "history" and exportState.historyIndex then
+        exportTitle:SetText("Export Saved Batch #" .. exportState.historyIndex)
+    else
+        exportTitle:SetText("Export Batch for Google Sheet")
+    end
+    local str = BuildExportString()
+    exportEditBox:SetText(str)
+    exportEditBox:SetFocus()
+    exportEditBox:HighlightText()
+    exportFormatBtn:SetText(exportUseCSV and "Format: CSV (Comma)" or "Format: TSV (Direct Paste)")
+end
+
+exportFormatBtn:SetScript("OnClick", function()
+    exportUseCSV = not exportUseCSV
+    RefreshExportBox()
+end)
+
+------------------------------------------------------------
+-- 3D. Price History Graph Popup
+------------------------------------------------------------
+local graphUI = {
+    rangeDays = 7,
+    itemID = nil,
+    matName = "",
+    matColor = "|cffffffff",
+    yLabels = {},
+    gridLines = {},
+    xLabels = {},
+    lines = {},
+    dots = {},
+    rangeBtns = {},
+}
+
+do
+    local gf = CreateFrame("Frame", "SalvagerTrackerGraphFrame", UIParent, "BackdropTemplate")
+    gf:SetSize(560, 360)
+    gf:SetPoint("CENTER")
+    gf:SetFrameStrata("DIALOG")
+    gf:SetBackdrop({
+        bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+        edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+        tile = true, tileSize = 32, edgeSize = 24,
+        insets = { left = 6, right = 6, top = 6, bottom = 6 }
+    })
+    gf:SetMovable(true)
+    gf:EnableMouse(true)
+    gf:RegisterForDrag("LeftButton")
+    gf:SetScript("OnDragStart", gf.StartMoving)
+    gf:SetScript("OnDragStop", gf.StopMovingOrSizing)
+    gf:Hide()
+    if UISpecialFrames then
+        table.insert(UISpecialFrames, "SalvagerTrackerGraphFrame")
+    end
+    graphUI.frame = gf
+
+    local gCloseBtn = CreateFrame("Button", nil, gf, "UIPanelCloseButton")
+    gCloseBtn:SetPoint("TOPRIGHT", -4, -4)
+
+    local iconTex = gf:CreateTexture(nil, "ARTWORK")
+    iconTex:SetSize(24, 24)
+    iconTex:SetPoint("TOPLEFT", 16, -14)
+    iconTex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    graphUI.icon = iconTex
+
+    local titleFS = gf:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
+    titleFS:SetPoint("LEFT", iconTex, "RIGHT", 8, 0)
+    titleFS:SetWidth(260)
+    titleFS:SetJustifyH("LEFT")
+    graphUI.titleText = titleFS
+
+    local ranges = {
+        { label = "All",     days = 0,  width = 50 },
+        { label = "30 days", days = 30, width = 64 },
+        { label = "7 days",  days = 7,  width = 60 },
+    }
+    local prevAnchor = gCloseBtn
+    for _, r in ipairs(ranges) do
+        local btn = CreateFrame("Button", nil, gf, "UIPanelButtonTemplate")
+        btn:SetSize(r.width, 22)
+        btn:SetPoint("RIGHT", prevAnchor, "LEFT", -4, 0)
+        btn:SetText(r.label)
+        btn.days = r.days
+        btn.baseLabel = r.label
+        table.insert(graphUI.rangeBtns, btn)
+        prevAnchor = btn
+    end
+
+    local headerHover = CreateFrame("Frame", nil, gf)
+    headerHover:SetPoint("TOPLEFT", iconTex, "TOPLEFT", -2, 2)
+    headerHover:SetPoint("BOTTOM", iconTex, "BOTTOM", 0, -2)
+    headerHover:SetPoint("RIGHT", prevAnchor, "LEFT", -8, 0)
+    headerHover:EnableMouse(true)
+    headerHover:RegisterForDrag("LeftButton")
+    headerHover:SetScript("OnDragStart", function() gf:StartMoving() end)
+    headerHover:SetScript("OnDragStop", function() gf:StopMovingOrSizing() end)
+    headerHover:SetScript("OnEnter", function(self)
+        if not graphUI.itemID then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        if GameTooltip.SetItemByID then
+            GameTooltip:SetItemByID(graphUI.itemID)
+        elseif GameTooltip.SetHyperlink then
+            GameTooltip:SetHyperlink("item:" .. graphUI.itemID)
+        end
+        GameTooltip:Show()
+    end)
+    headerHover:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+
+    local statsFS = gf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    statsFS:SetPoint("TOPLEFT", 16, -46)
+    statsFS:SetWidth(528)
+    statsFS:SetJustifyH("LEFT")
+    graphUI.statsText = statsFS
+
+    local plotBg = CreateFrame("Frame", nil, gf, "BackdropTemplate")
+    plotBg:SetPoint("TOPLEFT", 70, -70)
+    plotBg:SetPoint("BOTTOMRIGHT", -18, 34)
+    plotBg:SetBackdrop({
+        bgFile = "Interface\\Buttons\\WHITE8x8",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        tile = false, edgeSize = 12,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 }
+    })
+    plotBg:SetBackdropColor(0.05, 0.05, 0.05, 0.95)
+    plotBg:SetBackdropBorderColor(0.5, 0.5, 0.5, 0.9)
+    graphUI.plotBg = plotBg
+
+    local canvas = CreateFrame("Frame", nil, plotBg)
+    canvas:SetPoint("TOPLEFT", 12, -12)
+    canvas:SetPoint("BOTTOMRIGHT", -12, 12)
+    graphUI.canvas = canvas
+
+    for i = 1, 4 do
+        local gl = canvas:CreateTexture(nil, "BACKGROUND")
+        gl:SetColorTexture(1, 1, 1, 0.08)
+        gl:SetHeight(1)
+        graphUI.gridLines[i] = gl
+
+        local yl = gf:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        yl:SetWidth(60)
+        yl:SetJustifyH("RIGHT")
+        graphUI.yLabels[i] = yl
+
+        local xl = gf:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        xl:SetWidth(56)
+        xl:SetJustifyH("CENTER")
+        graphUI.xLabels[i] = xl
+    end
+
+    local emptyFS = canvas:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+    emptyFS:SetPoint("CENTER")
+    emptyFS:SetText("Scan AH over time to build price history.")
+    emptyFS:Hide()
+    graphUI.emptyText = emptyFS
+
+    local hintFS = canvas:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    hintFS:SetPoint("BOTTOM", 0, 8)
+    hintFS:SetText("Scan AH over time to build price history.")
+    hintFS:Hide()
+    graphUI.singleHintText = hintFS
+
+    local baseLine = canvas:CreateTexture(nil, "ARTWORK")
+    baseLine:SetHeight(1)
+    baseLine:SetColorTexture(0.25, 0.78, 0.95, 0.75)
+    baseLine:Hide()
+    graphUI.baselineLine = baseLine
+
+    local baseLabel = canvas:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    baseLabel:SetJustifyH("RIGHT")
+    baseLabel:Hide()
+    graphUI.baselineLabel = baseLabel
+end
+
+local function GetOrCreateGraphLine(index)
+    local line = graphUI.lines[index]
+    if not line and graphUI.canvas.CreateLine then
+        line = graphUI.canvas:CreateLine(nil, "ARTWORK")
+        line:SetThickness(2)
+        line:SetColorTexture(1.0, 0.82, 0.0, 0.9)
+        graphUI.lines[index] = line
+    end
+    return line
+end
+
+local function GetOrCreateGraphDot(index)
+    local dot = graphUI.dots[index]
+    if not dot then
+        dot = CreateFrame("Button", nil, graphUI.canvas)
+        dot:SetSize(6, 6)
+        dot:SetFrameLevel(graphUI.canvas:GetFrameLevel() + 2)
+
+        local tex = dot:CreateTexture(nil, "OVERLAY")
+        tex:SetAllPoints()
+        tex:SetColorTexture(1.0, 0.85, 0.1, 1.0)
+        dot.tex = tex
+
+        local hl = dot:CreateTexture(nil, "HIGHLIGHT")
+        hl:SetPoint("TOPLEFT", -2, 2)
+        hl:SetPoint("BOTTOMRIGHT", 2, -2)
+        hl:SetColorTexture(1, 1, 1, 0.45)
+
+        dot:SetScript("OnEnter", function(self)
+            if not self.pt then return end
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText(date("%d %b %H:%M", self.pt.t), 1, 0.82, 0)
+            GameTooltip:AddLine(FormatSilver(self.pt.p), 1, 1, 1)
+            GameTooltip:Show()
+        end)
+        dot:SetScript("OnLeave", function()
+            GameTooltip:Hide()
+        end)
+
+        graphUI.dots[index] = dot
+    end
+    return dot
+end
+
+local function RefreshPriceGraph()
+    EnsureDB()
+    for _, btn in ipairs(graphUI.rangeBtns) do
+        if btn.days == graphUI.rangeDays then
+            btn:LockHighlight()
+            btn:SetText("|cffffd700" .. btn.baseLabel .. "|r")
+        else
+            btn:UnlockHighlight()
+            btn:SetText(btn.baseLabel)
+        end
+    end
+
+    local canvas = graphUI.canvas
+    local w = canvas:GetWidth()
+    local h = canvas:GetHeight()
+    if not w or w <= 0 then w = 448 end
+    if not h or h <= 0 then h = 230 end
+
+    for i = 1, 4 do
+        local frac = (i - 1) / 3
+        local yOff = frac * h
+        local gl = graphUI.gridLines[i]
+        gl:ClearAllPoints()
+        gl:SetPoint("LEFT", canvas, "BOTTOMLEFT", 0, yOff)
+        gl:SetPoint("RIGHT", canvas, "BOTTOMRIGHT", 0, yOff)
+        gl:Show()
+
+        graphUI.yLabels[i]:Hide()
+        graphUI.xLabels[i]:Hide()
+    end
+
+    for _, line in ipairs(graphUI.lines) do
+        line:Hide()
+    end
+    for _, dot in ipairs(graphUI.dots) do
+        dot.pt = nil
+        dot:Hide()
+    end
+    graphUI.baselineLine:Hide()
+    graphUI.baselineLabel:Hide()
+
+    local allPts = graphUI.itemID and SalvagerTrackerDB.priceHistory[graphUI.itemID]
+    local filtered = {}
+    if type(allPts) == "table" then
+        local cutoff = (graphUI.rangeDays and graphUI.rangeDays > 0) and (time() - (graphUI.rangeDays * 86400)) or 0
+        for _, pt in ipairs(allPts) do
+            if type(pt) == "table" and pt.t and pt.p and pt.p > 0 and pt.t >= cutoff then
+                table.insert(filtered, pt)
+            end
+        end
+    end
+
+    local count = #filtered
+    if count == 0 then
+        graphUI.statsText:SetText("Latest: |cff888888--|r   |   Avg: |cff888888--|r   |   Low: |cff888888--|r   |   High: |cff888888--|r   |   Change: |cff888888--|r")
+        graphUI.emptyText:Show()
+        graphUI.singleHintText:Hide()
+        return
+    end
+
+    graphUI.emptyText:Hide()
+    if count == 1 then
+        graphUI.singleHintText:Show()
+    else
+        graphUI.singleHintText:Hide()
+    end
+
+    local minP, maxP = filtered[1].p, filtered[1].p
+    local minT, maxT = filtered[1].t, filtered[1].t
+    local sumP = 0
+    for _, pt in ipairs(filtered) do
+        if pt.p < minP then minP = pt.p end
+        if pt.p > maxP then maxP = pt.p end
+        if pt.t < minT then minT = pt.t end
+        if pt.t > maxT then maxT = pt.t end
+        sumP = sumP + pt.p
+    end
+
+    local firstP = filtered[1].p
+    local latestP = filtered[count].p
+    local avgP = math.floor(sumP / count + 0.5)
+    local changeStr = "|cff888888--|r"
+    if count >= 2 and firstP > 0 then
+        local pct = ((latestP - firstP) / firstP) * 100
+        if pct >= 0 then
+            changeStr = string.format("|cff00ff00+%.1f%%|r", pct)
+        else
+            changeStr = string.format("|cffff4444%.1f%%|r", pct)
+        end
+    end
+
+    graphUI.statsText:SetText(string.format(
+        "Latest: |cffffffff%s|r   |   Avg: |cffffffff%s|r   |   Low: |cffffffff%s|r   |   High: |cffffffff%s|r   |   Change: %s",
+        FormatSilver(latestP), FormatSilver(avgP), FormatSilver(minP), FormatSilver(maxP), changeStr
+    ))
+
+    local baseline = graphUI.itemID and GetMaterialBaseline(graphUI.itemID) or 0
+    local yMin, yMax = minP, maxP
+    if baseline > 0 then
+        if baseline < yMin then yMin = baseline end
+        if baseline > yMax then yMax = baseline end
+    end
+
+    -- Y-axis price labels
+    if yMax > yMin then
+        for i = 1, 4 do
+            local frac = (i - 1) / 3
+            local val = yMin + (yMax - yMin) * frac
+            local yl = graphUI.yLabels[i]
+            yl:ClearAllPoints()
+            yl:SetPoint("RIGHT", canvas, "BOTTOMLEFT", -16, frac * h)
+            yl:SetText(FormatSilver(val))
+            yl:Show()
+        end
+    else
+        local yl = graphUI.yLabels[2]
+        yl:ClearAllPoints()
+        yl:SetPoint("RIGHT", canvas, "BOTTOMLEFT", -16, 0.5 * h)
+        yl:SetText(FormatSilver(yMin))
+        yl:Show()
+    end
+
+    if baseline > 0 then
+        local bFrac = (yMax > yMin) and ((baseline - yMin) / (yMax - yMin)) or 0.5
+        local bY = bFrac * h
+        local bl = graphUI.baselineLine
+        bl:ClearAllPoints()
+        bl:SetPoint("LEFT", canvas, "BOTTOMLEFT", 0, bY)
+        bl:SetPoint("RIGHT", canvas, "BOTTOMRIGHT", 0, bY)
+        bl:Show()
+
+        local blText = graphUI.baselineLabel
+        blText:ClearAllPoints()
+        if bFrac > 0.88 then
+            blText:SetPoint("TOPRIGHT", canvas, "BOTTOMRIGHT", -2, bY - 3)
+        else
+            blText:SetPoint("BOTTOMRIGHT", canvas, "BOTTOMRIGHT", -2, bY + 3)
+        end
+        blText:SetText(string.format("|cff55ccffBaseline: %s|r", FormatSilver(baseline)))
+        blText:Show()
+    end
+
+    -- X-axis date labels
+    if maxT > minT then
+        for i = 1, 4 do
+            local frac = (i - 1) / 3
+            local ts = math.floor(minT + (maxT - minT) * frac + 0.5)
+            local xl = graphUI.xLabels[i]
+            xl:ClearAllPoints()
+            xl:SetPoint("TOP", canvas, "BOTTOMLEFT", frac * w, -16)
+            xl:SetText(date("%d %b", ts))
+            xl:Show()
+        end
+    else
+        local xl = graphUI.xLabels[1]
+        xl:ClearAllPoints()
+        xl:SetPoint("TOP", canvas, "BOTTOMLEFT", 0.5 * w, -16)
+        xl:SetText(date("%d %b", minT))
+        xl:Show()
+    end
+
+    local prevX, prevY
+    for i, pt in ipairs(filtered) do
+        local xFrac = (maxT > minT) and ((pt.t - minT) / (maxT - minT)) or 0.5
+        local yFrac = (yMax > yMin) and ((pt.p - yMin) / (yMax - yMin)) or 0.5
+        local x = xFrac * w
+        local y = yFrac * h
+
+        if i > 1 then
+            local line = GetOrCreateGraphLine(i - 1)
+            if line then
+                line:ClearAllPoints()
+                line:SetStartPoint("BOTTOMLEFT", canvas, prevX, prevY)
+                line:SetEndPoint("BOTTOMLEFT", canvas, x, y)
+                line:Show()
+            end
+        end
+
+        local dot = GetOrCreateGraphDot(i)
+        dot.pt = pt
+        dot:ClearAllPoints()
+        dot:SetPoint("CENTER", canvas, "BOTTOMLEFT", x, y)
+        dot:Show()
+
+        prevX, prevY = x, y
+    end
+end
+
+for _, btn in ipairs(graphUI.rangeBtns) do
+    btn:SetScript("OnClick", function(self)
+        graphUI.rangeDays = self.days
+        RefreshPriceGraph()
+    end)
+end
+
+OpenPriceGraph = function(itemID, matName, matColor)
+    SeedPriceHistoryFromAuctionator(itemID)
+    graphUI.itemID = itemID
+    graphUI.matName = matName or (MAT_NAMES[itemID] or tostring(itemID))
+    graphUI.matColor = matColor or "|cffffffff"
+
+    local icon = SafeGetItemIcon(itemID)
+    graphUI.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+    graphUI.titleText:SetText(graphUI.matColor .. graphUI.matName .. "|r")
+
+    graphUI.frame:Show()
+    RefreshPriceGraph()
+end
+
+------------------------------------------------------------
+-- 3E. Move DE Materials to Bank Popup
+------------------------------------------------------------
+local bankMoveUI = {}
+do
+    local bmFrame = CreateFrame("Frame", "SalvagerTrackerBankMoveFrame", UIParent, "BackdropTemplate")
+    bmFrame:SetSize(300, 130)
+    bmFrame:SetPoint("TOP", 0, -140)
+    bmFrame:SetFrameStrata("DIALOG")
+    bmFrame:SetBackdrop({
+        bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+        edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+        tile = true, tileSize = 32, edgeSize = 24,
+        insets = { left = 6, right = 6, top = 6, bottom = 6 }
+    })
+    bmFrame:SetMovable(true)
+    bmFrame:EnableMouse(true)
+    bmFrame:RegisterForDrag("LeftButton")
+    bmFrame:SetScript("OnDragStart", bmFrame.StartMoving)
+    bmFrame:SetScript("OnDragStop", bmFrame.StopMovingOrSizing)
+    bmFrame:Hide()
+    if UISpecialFrames then
+        table.insert(UISpecialFrames, "SalvagerTrackerBankMoveFrame")
+    end
+    bankMoveUI.frame = bmFrame
+
+    local bmClose = CreateFrame("Button", nil, bmFrame, "UIPanelCloseButton")
+    bmClose:SetPoint("TOPRIGHT", -4, -4)
+
+    local bmTitle = bmFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    bmTitle:SetPoint("TOP", 0, -14)
+    bmTitle:SetText("Move DE Mats to Bank")
+
+    local bmSummary = bmFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    bmSummary:SetPoint("TOPLEFT", 16, -38)
+    bmSummary:SetWidth(268)
+    bmSummary:SetJustifyH("CENTER")
+    bankMoveUI.summaryText = bmSummary
+
+    local moveBtn = CreateFrame("Button", nil, bmFrame, "UIPanelButtonTemplate")
+    moveBtn:SetSize(120, 24)
+    moveBtn:SetPoint("BOTTOMLEFT", 22, 14)
+    moveBtn:SetText("Move to Bank")
+    bankMoveUI.moveBtn = moveBtn
+
+    local dismissBtn = CreateFrame("Button", nil, bmFrame, "UIPanelButtonTemplate")
+    dismissBtn:SetSize(100, 24)
+    dismissBtn:SetPoint("BOTTOMRIGHT", -22, 14)
+    dismissBtn:SetText("Dismiss")
+    dismissBtn:SetScript("OnClick", function()
+        bmFrame:Hide()
+    end)
+    bankMoveUI.dismissBtn = dismissBtn
+end
+
+local function ShowBankMovePopup(list)
+    local seen, names = {}, {}
+    for _, entry in ipairs(list) do
+        if entry.name and not seen[entry.name] then
+            seen[entry.name] = true
+            table.insert(names, entry.name)
+        end
+    end
+    local detail = ""
+    if #names > 0 then
+        if #names <= 3 then
+            detail = "\n|cffaaaaaa(" .. table.concat(names, ", ") .. ")|r"
+        else
+            detail = string.format("\n|cffaaaaaa(%s, %s, +%d more)|r", names[1], names[2], #names - 2)
+        end
+    end
+    bankMoveUI.summaryText:SetText(string.format("Found |cffffffff%d|r stack(s) of DE materials in your bags.%s", #list, detail))
+    bankMoveUI.moveBtn:Enable()
+    bankMoveUI.frame:Show()
+end
+
+------------------------------------------------------------
+-- 3F. Combine Lesser Essences Popup
+------------------------------------------------------------
+local combineUI = { rows = {} }
+do
+    local cf = CreateFrame("Frame", "SalvagerTrackerCombineFrame", UIParent, "BackdropTemplate")
+    cf:SetSize(360, 140)
+    cf:SetPoint("CENTER", 0, 80)
+    cf:SetFrameStrata("DIALOG")
+    cf:SetBackdrop({
+        bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+        edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+        tile = true, tileSize = 32, edgeSize = 24,
+        insets = { left = 6, right = 6, top = 6, bottom = 6 }
+    })
+    cf:SetMovable(true)
+    cf:EnableMouse(true)
+    cf:RegisterForDrag("LeftButton")
+    cf:SetScript("OnDragStart", cf.StartMoving)
+    cf:SetScript("OnDragStop", cf.StopMovingOrSizing)
+    cf:Hide()
+    if UISpecialFrames then
+        table.insert(UISpecialFrames, "SalvagerTrackerCombineFrame")
+    end
+    combineUI.frame = cf
+
+    local cfClose = CreateFrame("Button", nil, cf, "UIPanelCloseButton")
+    cfClose:SetPoint("TOPRIGHT", -4, -4)
+
+    local cfTitle = cf:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    cfTitle:SetPoint("TOP", 0, -14)
+    cfTitle:SetText("Combine Lesser Essences")
+
+    local cfSub = cf:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    cfSub:SetPoint("TOPLEFT", 16, -34)
+    cfSub:SetWidth(328)
+    cfSub:SetJustifyH("CENTER")
+    cfSub:SetText("Click Combine to convert 3 Lesser -> 1 Greater.")
+
+    for i, ess in ipairs(LESSER_ESSENCE_LIST) do
+        local icon = cf:CreateTexture(nil, "ARTWORK")
+        icon:SetSize(20, 20)
+        icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        icon:SetTexture(SafeGetItemIcon(ess.id) or "Interface\\Icons\\INV_Misc_QuestionMark")
+        icon:Hide()
+
+        local label = cf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        label:SetWidth(210)
+        label:SetJustifyH("LEFT")
+        label:Hide()
+
+        local btn = CreateFrame("Button", nil, cf, "SecureActionButtonTemplate, UIPanelButtonTemplate")
+        btn:SetSize(82, 22)
+        btn:RegisterForClicks("AnyDown", "AnyUp")
+        btn:SetAttribute("type", "macro")
+        btn:SetAttribute("macrotext", "/use item:" .. ess.id)
+        btn:SetText("Combine")
+        btn:Hide()
+
+        combineUI.rows[i] = {
+            id = ess.id,
+            name = ess.name,
+            icon = icon,
+            label = label,
+            btn = btn,
+        }
+    end
+
+    local cfDismiss = CreateFrame("Button", nil, cf, "UIPanelButtonTemplate")
+    cfDismiss:SetSize(86, 24)
+    cfDismiss:SetPoint("BOTTOMRIGHT", -16, 14)
+    cfDismiss:SetText("Dismiss")
+    cfDismiss:SetScript("OnClick", function()
+        if not (InCombatLockdown and InCombatLockdown()) then
+            cf:Hide()
+        end
+    end)
+end
+
+local function RefreshCombinePopup(showIfFound, autoHideIfEmpty)
+    if InCombatLockdown and InCombatLockdown() then return end
+
+    local cf = combineUI.frame
+    local visibleCount = 0
+
+    for _, row in ipairs(combineUI.rows) do
+        local bagCount = QueryLiveItemCounts(row.id)
+        if bagCount >= 3 then
+            visibleCount = visibleCount + 1
+            local y = -58 - ((visibleCount - 1) * 28)
+            local combines = math.floor(bagCount / 3)
+
+            row.icon:ClearAllPoints()
+            row.icon:SetPoint("TOPLEFT", cf, "TOPLEFT", 16, y)
+            row.icon:SetTexture(SafeGetItemIcon(row.id) or "Interface\\Icons\\INV_Misc_QuestionMark")
+            row.icon:Show()
+
+            row.label:ClearAllPoints()
+            row.label:SetPoint("LEFT", row.icon, "RIGHT", 8, 0)
+            row.label:SetText(string.format("|cff1eff00%s|r  (%d in bags -> %dx)", row.name, bagCount, combines))
+            row.label:Show()
+
+            row.btn:ClearAllPoints()
+            row.btn:SetPoint("RIGHT", cf, "TOPRIGHT", -16, y - 10)
+            row.btn:Show()
+        else
+            row.icon:Hide()
+            row.label:Hide()
+            row.btn:Hide()
+        end
+    end
+
+    if visibleCount > 0 then
+        cf:SetHeight(58 + (visibleCount * 28) + 46)
+        if showIfFound then
+            cf:Show()
+        end
+    elseif autoHideIfEmpty then
+        cf:Hide()
+    end
+end
+
+------------------------------------------------------------
+-- 4. Refresh UI, History & Timer Logic
+------------------------------------------------------------
+local function FreezeLegacyHistory()
+    EnsureDB()
+    local frozen = 0
+    for _, entry in ipairs(SalvagerTrackerDB.history) do
+        if not entry.grossMats and entry.mats then
+            local g = ComputeMatsGrossValue(entry.mats)
+            if g > 0 then
+                entry.grossMats = g
+                entry.netMats = math.floor(g * 0.95)
+                frozen = frozen + 1
+            end
+        end
+    end
+    if frozen > 0 then
+        print("|cff00ff00[SalvagerTracker]|r Permanently locked prices for " .. frozen .. " legacy batch(es).")
+    end
+end
+
+local function ApplyHistoryColumnLayout()
+    local cols
+    if ns.isPro then
+        historyUI.headers.bracket:Show()
+        cols = {
+            idx     = { x = 4,   w = 28  },
+            date    = { x = 34,  w = 112 },
+            items   = { x = 200, w = 42  },
+            spend   = { x = 248, w = 96  },
+            net     = { x = 350, w = 96  },
+            profit  = { x = 452, w = 186 },
+            actions = { x = 646, w = 114 },
+        }
+    else
+        historyUI.headers.bracket:Hide()
+        cols = {
+            idx     = { x = 4,   w = 28  },
+            date    = { x = 34,  w = 116 },
+            items   = { x = 156, w = 46  },
+            spend   = { x = 210, w = 108 },
+            net     = { x = 326, w = 108 },
+            profit  = { x = 442, w = 196 },
+            actions = { x = 646, w = 114 },
+        }
+    end
+
+    for key, cfg in pairs(cols) do
+        local hdr = historyUI.headers[key]
+        if hdr then
+            hdr:ClearAllPoints()
+            hdr:SetPoint("TOPLEFT", cfg.x, -48)
+            hdr:SetWidth(cfg.w)
+        end
+    end
+
+    for i, row in ipairs(historyUI.rows) do
+        local y = -48 - (26 * i)
+        if not ns.isPro then
+            row.bracket:Hide()
+        end
+        for _, key in ipairs({ "idx", "date", "items", "spend", "net", "profit" }) do
+            local fs = row[key]
+            local cfg = cols[key]
+            fs:ClearAllPoints()
+            fs:SetPoint("TOPLEFT", cfg.x, y)
+            fs:SetWidth(cfg.w)
+        end
+    end
+end
+
+local function UpdateHistoryUI()
+    EnsureDB()
+    FreezeLegacyHistory()
+    ApplyHistoryColumnLayout()
+    local hist = SalvagerTrackerDB.history
+    local totalBatches = #hist
+
+    local totalItems, totalSpend, totalNet = 0, 0, 0
+    for i = 1, totalBatches do
+        local m = GetHistoryEntryMetrics(hist[i])
+        totalItems = totalItems + m.items
+        totalSpend = totalSpend + m.spend
+        totalNet = totalNet + m.netMats
+    end
+
+    local totalProfit = totalNet - totalSpend
+    local totalROI = (totalSpend > 0) and ((totalProfit / totalSpend) * 100) or 0
+    local profitColor = totalProfit >= 0 and "|cff00ff00" or "|cffff4444"
+
+    historyUI.summaryText:SetText(string.format(
+        "Saved Batches: |cffffffff%d|r   |   Total Items: |cffffffff%d|r   |   Total Spend: %s\n" ..
+        "Total Net Return: %s   |   Cumulative Profit: %s%s (%.1f%% ROI)|r",
+        totalBatches, totalItems, FormatMoney(totalSpend),
+        FormatMoney(totalNet), profitColor, FormatMoney(totalProfit), totalROI
+    ))
+
+    local totalPages = math.max(1, math.ceil(totalBatches / historyUI.perPage))
+    if historyUI.page > totalPages then historyUI.page = totalPages end
+    if historyUI.page < 1 then historyUI.page = 1 end
+
+    historyUI.pageText:SetText(string.format("Page %d / %d", historyUI.page, totalPages))
+    if historyUI.page > 1 then historyUI.prevBtn:Enable() else historyUI.prevBtn:Disable() end
+    if historyUI.page < totalPages then historyUI.nextBtn:Enable() else historyUI.nextBtn:Disable() end
+    if totalBatches > 0 then historyUI.exportAllBtn:Enable() else historyUI.exportAllBtn:Disable() end
+
+    if totalBatches == 0 then
+        historyUI.emptyText:Show()
+    else
+        historyUI.emptyText:Hide()
+    end
+
+    local startOffset = (historyUI.page - 1) * historyUI.perPage
+    for i = 1, historyUI.perPage do
+        local row = historyUI.rows[i]
+        local realIdx = totalBatches - startOffset - (i - 1)
+        if realIdx >= 1 and hist[realIdx] then
+            local m = GetHistoryEntryMetrics(hist[realIdx])
+            local pColor = m.profit >= 0 and "|cff00ff00" or "|cffff4444"
+
+            row.idx:SetText("#" .. realIdx)
+            row.date:SetText(m.timestamp ~= "" and m.timestamp or "--")
+            if ns.isPro then
+                row.bracket:SetText(m.bracket)
+            end
+            row.items:SetText(tostring(m.items))
+            row.spend:SetText(FormatMoney(m.spend))
+            row.net:SetText(FormatMoney(m.netMats))
+            row.profit:SetText(string.format("%s%s (%.1f%%)|r", pColor, FormatMoney(m.profit), m.roi))
+
+            row.exportBtn:SetScript("OnClick", function()
+                exportState.mode = "history"
+                exportState.historyIndex = realIdx
+                RefreshExportBox()
+                exportFrame:Show()
+            end)
+
+            row.delBtn:SetScript("OnClick", function()
+                EnsureDB()
+                if SalvagerTrackerDB.history[realIdx] then
+                    table.remove(SalvagerTrackerDB.history, realIdx)
+                    print("|cffffaa00[SalvagerTracker]|r Deleted batch #" .. realIdx .. " from history.")
+                    UpdateHistoryUI()
+                end
+            end)
+
+            row.idx:Show()
+            row.date:Show()
+            if ns.isPro then
+                row.bracket:Show()
+            else
+                row.bracket:Hide()
+            end
+            row.items:Show()
+            row.spend:Show()
+            row.net:Show()
+            row.profit:Show()
+            row.exportBtn:Show()
+            row.delBtn:Show()
+        else
+            row.idx:Hide()
+            row.date:Hide()
+            row.bracket:Hide()
+            row.items:Hide()
+            row.spend:Hide()
+            row.net:Hide()
+            row.profit:Hide()
+            row.exportBtn:Hide()
+            row.delBtn:Hide()
+        end
+    end
+end
+
+historyUI.prevBtn:SetScript("OnClick", function()
+    historyUI.page = math.max(1, historyUI.page - 1)
+    UpdateHistoryUI()
+end)
+
+historyUI.nextBtn:SetScript("OnClick", function()
+    historyUI.page = historyUI.page + 1
+    UpdateHistoryUI()
+end)
+
+historyUI.exportAllBtn:SetScript("OnClick", function()
+    exportState.mode = "history_all"
+    exportState.historyIndex = nil
+    RefreshExportBox()
+    exportFrame:Show()
+end)
+
+local function UpdateBracketTableUI()
+    if not ns.isPro then
+        bracketUI.divider:Hide()
+        bracketUI.title:Hide()
+        bracketUI.emptyText:Hide()
+        for _, hdr in ipairs(bracketUI.headers) do
+            hdr:Hide()
+        end
+        for _, row in ipairs(bracketUI.rows) do
+            row.bracket:Hide()
+            row.items:Hide()
+            row.spend:Hide()
+            row.net:Hide()
+            row.profit:Hide()
+        end
+        return
+    end
+
+    bracketUI.divider:Show()
+    bracketUI.title:Show()
+    for _, hdr in ipairs(bracketUI.headers) do
+        hdr:Show()
+    end
+
+    local totalDE = GetTotalDisenchantedItems()
+    local rowIdx = 0
+
+    for _, bName in ipairs(BRACKET_ORDER) do
+        local m = GetBracketMetrics(bName, totalDE)
+        if m then
+            rowIdx = rowIdx + 1
+            local row = bracketUI.rows[rowIdx]
+            if row then
+                local color = m.netProfit >= 0 and "|cff00ff00" or "|cffff4444"
+                row.bracket:SetText(bName)
+                row.items:SetText(tostring(m.items))
+                row.spend:SetText(string.format("%s (%s/ea)", FormatMoney(m.spend), FormatSilver(m.spendPerItem)))
+                row.net:SetText(string.format("%s (%s/ea)", FormatMoney(m.netReturn), FormatSilver(m.netPerItem)))
+                row.profit:SetText(string.format("%s%s (%s/ea)|r", color, FormatMoney(m.netProfit), FormatSignedSilver(m.profitPerItem)))
+                row.bracket:Show()
+                row.items:Show()
+                row.spend:Show()
+                row.net:Show()
+                row.profit:Show()
+            end
+        end
+    end
+
+    for i = rowIdx + 1, #bracketUI.rows do
+        local row = bracketUI.rows[i]
+        row.bracket:Hide()
+        row.items:Hide()
+        row.spend:Hide()
+        row.net:Hide()
+        row.profit:Hide()
+    end
+
+    if rowIdx == 0 then
+        bracketUI.emptyText:Show()
+    else
+        bracketUI.emptyText:Hide()
+    end
+end
+
+local function UpdateBuffStatusUI()
+    if HasSalvagerBuff() then
+        buffStatusText:SetText("|cff00ff00Salvager Buff: ACTIVE|r")
+    elseif session.active and session.includeSalvager then
+        buffStatusText:SetText("|cffff2222Salvager Buff: MISSING!|r")
+    elseif not session.includeSalvager then
+        buffStatusText:SetText("|cff888888Salvager Buff: Disabled|r")
+    else
+        buffStatusText:SetText("|cff888888Salvager Buff: Inactive|r")
+    end
+end
+
+local function UpdateTimerUI()
+    local elapsed = GetSessionElapsed()
+    local rem = SALVAGER_DURATION - elapsed
+
+    if not session.includeSalvager then
+        timerHeaderLeft:SetText("Session Stopwatch (No Salvager)")
+        timerHeaderRight:SetText("Elapsed: |cffffffff" .. FormatTime(elapsed) .. "|r")
+        timerBar:SetValue(SALVAGER_DURATION)
+        timerBar:SetStatusBarColor(0.25, 0.55, 0.85)
+        timerBarText:SetText(session.active and ("Stopwatch Running: " .. FormatTime(elapsed)) or ("Stopped at " .. FormatTime(elapsed)))
+        resetTimerBtn:SetText("Reset Stopwatch")
+    else
+        timerHeaderLeft:SetText("Arcane Salvager Timer (15:00)")
+        resetTimerBtn:SetText("Reset Timer (15:00)")
+        if rem > 0 then
+            timerHeaderRight:SetText(string.format("Elapsed: |cffffffff%s|r  |  Remaining: |cffffffff%s|r", FormatTime(elapsed), FormatTime(rem)))
+            timerBar:SetValue(rem)
+            if rem <= 60 then
+                timerBar:SetStatusBarColor(0.85, 0.15, 0.15)
+            elseif rem <= 180 then
+                timerBar:SetStatusBarColor(0.90, 0.65, 0.10)
+            else
+                timerBar:SetStatusBarColor(0.15, 0.75, 0.25)
+            end
+
+            if session.active then
+                if not session.startTime then
+                    timerBarText:SetText("Waiting for Arcane Salvager buff...")
+                else
+                    timerBarText:SetText(FormatTime(rem) .. " remaining")
+                end
+            elseif elapsed > 0 then
+                timerBarText:SetText("Stopped — " .. FormatTime(elapsed) .. " elapsed")
+            else
+                timerBarText:SetText("Ready — Click Start Batch when you drop your Salvager")
+            end
+        else
+            local over = math.abs(rem)
+            timerHeaderRight:SetText(string.format("Elapsed: |cffffffff%s|r  |  |cffff4444EXPIRED (+%s)|r", FormatTime(elapsed), FormatTime(over)))
+            timerBar:SetValue(0)
+            timerBar:SetStatusBarColor(0.85, 0.15, 0.15)
+            timerBarText:SetText("|cffff4444SALVAGER EXPIRED (+" .. FormatTime(over) .. ")|r")
+        end
+    end
+
+    local countForPace = math.max(GetTotalDisenchantedItems(), session.itemsBought)
+    if elapsed >= 5 and countForPace > 0 then
+        local perMin = countForPace / (elapsed / 60)
+        local proj15 = math.floor(perMin * 15 + 0.5)
+        paceText:SetText(string.format("Pace: |cffffffff%.1f/min|r  |  Est. 15m: |cffffffff~%d items|r  |  Alerts: 2m, 1m, 0m", perMin, proj15))
+    else
+        paceText:SetText("Pace: -- items/min  |  Alerts at 2:00, 1:00, and 0:00")
+    end
+end
+
+local function SyncSalvagerBuffState()
+    if not (session.active and session.includeSalvager) then return end
+
+    if HasSalvagerBuff() then
+        session.hadSalvagerBuff = true
+        if not session.startTime then
+            session.startTime = GetTime()
+            if frame:IsShown() and sessionPanel:IsShown() then
+                UpdateTimerUI()
+            end
+            print("|cff00ff00[SalvagerTracker]|r Arcane Salvager buff detected — 15:00 timer started!")
+        end
+    elseif session.hadSalvagerBuff then
+        session.hadSalvagerBuff = false
+        local now = GetTime()
+        session.lastBuffSoundWarn = now
+        session.lastBuffChatWarn = now
+        PlayMissingBuffAlarm()
+        print("|cffff2222[SalvagerTracker] WARNING: Arcane Salvager buff EXPIRED! Stop disenchanting!|r")
+    end
+end
+
+local function CheckMissingSalvagerBuff()
+    if not (session.active and session.includeSalvager) then return end
+    SyncSalvagerBuffState()
+    if HasSalvagerBuff() then return end
+
+    local now = GetTime()
+    if not session.lastBuffSoundWarn or (now - session.lastBuffSoundWarn) >= BUFF_SOUND_THROTTLE then
+        session.lastBuffSoundWarn = now
+        PlayMissingBuffAlarm()
+    end
+    if not session.lastBuffChatWarn or (now - session.lastBuffChatWarn) >= BUFF_CHAT_THROTTLE then
+        session.lastBuffChatWarn = now
+        print("|cffff2222[SalvagerTracker] WARNING: Arcane Salvager buff is MISSING! Check range or drop a new Salvager.|r")
+    end
+end
+
+local tickAccum = 0
+timerTicker:SetScript("OnUpdate", function(_, dt)
+    if not session.active then return end
+    tickAccum = tickAccum + dt
+    if tickAccum < 0.25 then return end
+    tickAccum = 0
+
+    SyncSalvagerBuffState()
+
+    local elapsed = GetSessionElapsed()
+    local rem = SALVAGER_DURATION - elapsed
+
+    if session.includeSalvager and session.startTime then
+        if rem <= 120 and not session.warned2m then
+            session.warned2m = true
+            PlayAlertSound()
+            print("|cffffcc00[SalvagerTracker]|r 2 minutes left on Arcane Salvager!")
+        elseif rem <= 60 and not session.warned1m then
+            session.warned1m = true
+            PlayAlertSound()
+            print("|cffff5500[SalvagerTracker]|r 1 minute left on Arcane Salvager!")
+        elseif rem <= 0 and not session.warned0m then
+            session.warned0m = true
+            PlayAlertSound()
+            print("|cffff2222[SalvagerTracker]|r 15:00 reached — Arcane Salvager has expired!")
+        end
+    end
+
+    if frame:IsShown() and sessionPanel:IsShown() then
+        UpdateTimerUI()
+        UpdateBuffStatusUI()
+    end
+end)
+
+local function UpdateSniperUI(allowSpikeAlert)
+    EnsureDB()
+    activePriceSource = "None"
+    activeBaselineSource = "Rolling Avg"
+
+    local lowPct = SalvagerTrackerDB.thresholds.low or 85
+    local highPct = SalvagerTrackerDB.thresholds.high or 120
+    local ownedSpikes = {}
+    local bankSellAlerts = {}
+
+    for _, row in ipairs(matRows) do
+        row.bankSellAlert = nil
+        local p = GetMaterialPrice(row.id)
+        if p > 0 then
+            if allowSpikeAlert or not SalvagerTrackerDB.rollingAvg[row.id] then
+                UpdateRollingAverage(row.id, p)
+            end
+            local ph = SalvagerTrackerDB.priceHistory[row.id]
+            if allowSpikeAlert or type(ph) ~= "table" or #ph == 0 then
+                RecordPriceHistory(row.id, p)
+            end
+
+            local baseline, baselineSrc = GetMaterialBaseline(row.id)
+            local ratioPct = (baseline > 0) and ((p / baseline) * 100) or 100
+
+            if baseline > 0 and p > baseline then
+                local _, _, bankOwned = GetOwnedMatCounts(row.id)
+                if bankOwned > 0 then
+                    local abovePct = math.floor((((p / baseline) * 100) - 100) + 0.5)
+                    row.bankSellAlert = { bankCount = bankOwned, abovePct = abovePct }
+                    table.insert(bankSellAlerts, string.format("%dx %s (+%d%%)", bankOwned, row.name, abovePct))
+                end
+            end
+
+            if baseline > 0 and ratioPct <= lowPct then
+                local belowPct = math.floor((100 - ratioPct) + 0.5)
+                row.priceFS:SetText("|cffff6666" .. FormatSilver(p) .. "|r")
+                row.alertFS:SetText(string.format("|cffff3333[HOLD -%d%%]|r", belowPct))
+                row.signalInfo = {
+                    kind = "HOLD",
+                    price = p,
+                    baseline = baseline,
+                    baselineSrc = baselineSrc,
+                    ratioPct = ratioPct,
+                    lowPct = lowPct,
+                    highPct = highPct,
+                }
+            elseif baseline > 0 and ratioPct >= highPct then
+                local abovePct = math.floor((ratioPct - 100) + 0.5)
+                local totalOwned, bagOwned, bankOwned = GetOwnedMatCounts(row.id)
+                row.priceFS:SetText("|cff00ff00" .. FormatSilver(p) .. "|r")
+                row.alertFS:SetText(string.format("|cff00ff00[SELL! +%d%%]|r", abovePct))
+                row.signalInfo = {
+                    kind = "SELL",
+                    price = p,
+                    baseline = baseline,
+                    baselineSrc = baselineSrc,
+                    ratioPct = ratioPct,
+                    lowPct = lowPct,
+                    highPct = highPct,
+                    abovePct = abovePct,
+                    totalCount = totalOwned,
+                    bagCount = bagOwned,
+                    bankCount = bankOwned,
+                }
+
+                if allowSpikeAlert and totalOwned > 0 then
+                    if bankOwned > 0 and bagOwned > 0 then
+                        table.insert(ownedSpikes, string.format("%dx %s (+%d%%, %d in Bags / %d in Bank)", totalOwned, row.name, abovePct, bagOwned, bankOwned))
+                    elseif bankOwned > 0 then
+                        table.insert(ownedSpikes, string.format("%dx %s (+%d%%, %d in Bank)", totalOwned, row.name, abovePct, bankOwned))
+                    else
+                        table.insert(ownedSpikes, string.format("%dx %s (+%d%%)", totalOwned, row.name, abovePct))
+                    end
+                end
+            else
+                if baseline > 0 and p < baseline then
+                    row.priceFS:SetText("|cffffcc00" .. FormatSilver(p) .. "|r")
+                else
+                    row.priceFS:SetText("|cffffffff" .. FormatSilver(p) .. "|r")
+                end
+                row.alertFS:SetText("")
+                row.signalInfo = nil
+            end
+        else
+            row.priceFS:SetText("|cffff44440.00s|r")
+            row.alertFS:SetText("")
+            row.signalInfo = nil
+        end
+    end
+
+    if #bankSellAlerts > 0 then
+        bankAlertText:SetText("|cff00ff00BANK SELL REMINDER:|r " .. table.concat(bankSellAlerts, ", "))
+        bankAlertText:Show()
+    else
+        bankAlertText:SetText("")
+        bankAlertText:Hide()
+    end
+
+    if allowSpikeAlert and #ownedSpikes > 0 then
+        PlayAlertSound()
+        print("|cff00ff00[SalvagerTracker] SELL SPIKE:|r " .. table.concat(ownedSpikes, ", "))
+    end
+
+    local salvCost = GetSalvagerCraftCost()
+    sniperFooter:SetText(
+        "Arcane Salvager Craft Cost: " .. FormatMoney(salvCost) .. "  |cffaaaaaa(2x Vision Dust + 1x L. Nether)|r\n" ..
+        "Price Source: |cffffffff" .. activePriceSource .. "|r   |   Baseline: |cffffffff" .. activeBaselineSource .. "|r\n" ..
+        "Alerts: |cffff3333[HOLD]|r <= " .. lowPct .. "%   |   |cff00ff00[SELL!]|r >= " .. highPct .. "%"
+    )
+
+    local bankGross, bankNet = ComputeBankedMatsValue()
+    if bankGross > 0 then
+        bankValueText:SetText("Banked Mats Value: " .. FormatMoney(bankGross) .. "  |cffaaaaaa(Post-5%: " .. FormatMoney(bankNet) .. ")|r")
+    else
+        bankValueText:SetText("Banked Mats Value: |cff8888880c (Open bank once to sync)|r")
+    end
+
+    if ns and ns.sniperHooks then
+        for _, fn in ipairs(ns.sniperHooks) do
+            if type(fn) == "function" then
+                fn(sniperFooter)
+            end
+        end
+    end
+
+    if graphUI.frame and graphUI.frame:IsShown() then
+        RefreshPriceGraph()
+    end
+end
+
+local function UpdateSessionUI()
+    local stateStr = session.active and "|cff00ff00RECORDING (Open AH Mail & Disenchant)|r" or "|cffffaa00STOPPED|r"
+    statusText:SetText("Status: " .. stateStr)
+
+    local grossMats = 0
+    local matLines = { "|cffffd700Materials Looted:|r" }
+    for itemID, count in pairs(session.mats) do
+        local price = GetMaterialPrice(itemID)
+        local val = price * count
+        grossMats = grossMats + val
+        table.insert(matLines, string.format("  %dx %s  (%s)", count, MAT_NAMES[itemID] or itemID, FormatMoney(val)))
+    end
+    if #matLines == 1 then
+        table.insert(matLines, "  None yet.")
+    end
+
+    local activeSalvCost = session.includeSalvager and session.salvagerCost or 0
+    local netMats = math.floor(grossMats * 0.95)
+    local totalSpend = session.mailSpend + activeSalvCost
+    local profit = netMats - totalSpend
+    local roi = (totalSpend > 0) and ((profit / totalSpend) * 100) or 0
+    local profitColor = profit >= 0 and "|cff00ff00" or "|cffff4444"
+
+    statsText:SetText(string.format(
+        "Items Looted from AH Mail:  |cffffffff%d|r\n" ..
+        "AH Mail Buyout Spend:       %s\n" ..
+        "Arcane Salvager Cost:       %s\n" ..
+        "Total Batch Spend:          %s\n\n" ..
+        "Gross Mats Value:           %s\n" ..
+        "Net Mats (After 5%% Cut):    %s\n" ..
+        "Net Profit:                 %s%s (%.1f%% ROI)|r",
+        session.itemsBought,
+        FormatMoney(session.mailSpend),
+        FormatMoney(activeSalvCost),
+        FormatMoney(totalSpend),
+        FormatMoney(grossMats),
+        FormatMoney(netMats),
+        profitColor, FormatMoney(profit), roi
+    ))
+
+    matsText:SetText(table.concat(matLines, "\n"))
+    UpdateBracketTableUI()
+    UpdateTimerUI()
+    UpdateBuffStatusUI()
+end
+
+------------------------------------------------------------
+-- 5. Proven AH Mail Tracking + Zero-Drop FIFO Bag-Diff Disenchant Tracking
+------------------------------------------------------------
+local prevInbox = {}
+local prevInboxMeta = {}
+local prevTotalItems = 0
+local inboxInitialized = false
+
+local prevBagGear = {}
+
+local function SafeGetMailAttachment(mailIndex)
+    if not GetInboxItemLink then return nil end
+    local ok, link = pcall(function()
+        local maxAttach = ATTACHMENTS_MAX_RECEIVE or 16
+        for slot = 1, maxAttach do
+            local l = GetInboxItemLink(mailIndex, slot)
+            if l then return l end
+        end
+        return nil
+    end)
+    return (ok and type(link) == "string") and link or nil
+end
+
+local function BuildInboxSnapshot()
+    local snap = {}
+    local meta = {}
+    local numItems, totalItems = GetInboxNumItems()
+    for i = 1, numItems do
+        local invoiceType, itemName, _, bid, _, _, _, _, _, _, count = GetInboxInvoiceInfo(i)
+        if invoiceType == "buyer" and bid and bid > 0 then
+            local _, _, _, subject, _, _, _, itemCount = GetInboxHeaderInfo(i)
+            local qty = count or itemCount or 1
+            local nameKey = itemName or subject or "AH"
+            local sig = string.format("%s|%d|%d", nameKey, bid, qty)
+            snap[sig] = (snap[sig] or 0) + 1
+
+            if not meta[sig] then
+                local link = SafeGetMailAttachment(i)
+                local itemID = link and tonumber(link:match("item:(%d+)")) or 0
+                local bracket = link and GetBracketForItem(link) or "Other"
+                meta[sig] = { itemID = itemID, bracket = bracket, name = nameKey }
+            end
+        end
+    end
+    return snap, meta, totalItems or numItems
+end
+
+local function SafeBuildBagGearSnapshot()
+    local ok, snap = pcall(function()
+        local result = {}
+        for bag = 0, 4 do
+            local numSlots = SafeGetBagNumSlots(bag)
+            for slot = 1, numSlots do
+                local link = SafeGetBagItemLink(bag, slot)
+                if link then
+                    local itemID = tonumber(link:match("item:(%d+)"))
+                    if itemID and not MAT_NAMES[itemID] then
+                        local name, _, quality, _, _, itemType, _, _, equipLoc = SafeGetItemInfo(link)
+                        local isGear = quality and (quality >= 2 and quality <= 4)
+                            and ((equipLoc and equipLoc ~= "") or itemType == "Armor" or itemType == "Weapon")
+                        if isGear then
+                            if not result[itemID] then
+                                result[itemID] = { count = 0, link = link, name = name or "" }
+                            end
+                            result[itemID].count = result[itemID].count + 1
+                        end
+                    end
+                end
+            end
+        end
+        return result
+    end)
+    return (ok and type(snap) == "table") and snap or {}
+end
+
+local function PopQueuedCost(itemID, itemName)
+    local q = session.mailQueue
+    -- 1. Exact itemID match
+    if itemID and itemID > 0 then
+        for i, entry in ipairs(q) do
+            if entry.itemID == itemID then
+                return table.remove(q, i)
+            end
+        end
+    end
+    -- 2. Exact name match
+    if itemName and itemName ~= "" then
+        local lowerName = itemName:lower()
+        for i, entry in ipairs(q) do
+            if entry.name and entry.name:lower() == lowerName then
+                return table.remove(q, i)
+            end
+        end
+        -- 3. Base name match (ignoring random "of the ..." suffixes)
+        local base = StripRandomSuffix(itemName)
+        if base ~= "" then
+            for i, entry in ipairs(q) do
+                if entry.baseName == base then
+                    return table.remove(q, i)
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function PruneExpiredDEQueue()
+    local now = GetTime()
+    while #session.deQueue > 0 do
+        local head = session.deQueue[1]
+        local expired = (now - head.timestamp) > ACTIVE_DE_TIMEOUT
+        local multiDone = head.firstLootTime and (now - head.firstLootTime) > MULTI_DROP_WINDOW
+        if expired or multiDone then
+            table.remove(session.deQueue, 1)
+        else
+            break
+        end
+    end
+end
+
+local function CreditMaterialToActiveDE(itemID, qty)
+    PruneExpiredDEQueue()
+    local activeDE = session.deQueue[1]
+    if not activeDE then return false end
+
+    local bName = activeDE.bracket or "Other"
+    local bs = session.bracketStats[bName]
+    if not bs then
+        bs = { items = 0, spend = 0, grossValue = 0 }
+        session.bracketStats[bName] = bs
+    end
+    if not activeDE.firstLootTime then
+        activeDE.firstLootTime = GetTime()
+    end
+    local matPrice = GetMaterialPrice(itemID)
+    bs.grossValue = bs.grossValue + (qty * matPrice)
+    return true
+end
+
+local function FlushPendingLoot()
+    if #session.pendingLoot == 0 or #session.deQueue == 0 then return false end
+    local flushed = false
+    local remaining = {}
+    for _, drop in ipairs(session.pendingLoot) do
+        if CreditMaterialToActiveDE(drop.itemID, drop.qty) then
+            flushed = true
+        else
+            table.insert(remaining, drop)
+        end
+    end
+    session.pendingLoot = remaining
+    return flushed
+end
+
+local function SafeDetectDisenchantedGear()
+    local detected = false
+    pcall(function()
+        local currBags = SafeBuildBagGearSnapshot()
+        local removedList = {}
+
+        -- Collect EVERY removed item and EVERY count delta (no early break)
+        for itemID, oldInfo in pairs(prevBagGear) do
+            local currInfo = currBags[itemID]
+            local currCount = currInfo and currInfo.count or 0
+            local diff = oldInfo.count - currCount
+            for _ = 1, diff do
+                table.insert(removedList, {
+                    itemID = itemID,
+                    link = oldInfo.link,
+                    name = oldInfo.name,
+                })
+            end
+        end
+
+        prevBagGear = currBags
+
+        for _, removedItem in ipairs(removedList) do
+            local entry = PopQueuedCost(removedItem.itemID, removedItem.name)
+            local cost = entry and entry.cost or 0
+            local bracket = GetBracketForItem(removedItem.link)
+            if bracket == "Other" and entry and entry.bracket then
+                bracket = entry.bracket
+            end
+
+            -- Credit item count & buyout spend immediately on bag removal
+            local bs = session.bracketStats[bracket]
+            if not bs then
+                bs = { items = 0, spend = 0, grossValue = 0 }
+                session.bracketStats[bracket] = bs
+            end
+            bs.items = bs.items + 1
+            bs.spend = bs.spend + cost
+
+            -- Advance past any previous DE that already received loot
+            if #session.deQueue > 0 and session.deQueue[1].firstLootTime then
+                table.remove(session.deQueue, 1)
+            end
+
+            table.insert(session.deQueue, {
+                bracket = bracket,
+                cost = cost,
+                timestamp = GetTime(),
+                firstLootTime = nil,
+            })
+            detected = true
+        end
+
+        if detected then
+            FlushPendingLoot()
+        end
+    end)
+    if detected then
+        CheckMissingSalvagerBuff()
+    end
+    return detected
+end
+
+frame:RegisterEvent("PLAYER_LOGIN")
+frame:RegisterEvent("CHAT_MSG_LOOT")
+frame:RegisterEvent("MAIL_SHOW")
+frame:RegisterEvent("MAIL_CLOSED")
+frame:RegisterEvent("MAIL_INBOX_UPDATE")
+frame:RegisterEvent("BAG_UPDATE_DELAYED")
+if frame.RegisterUnitEvent then
+    frame:RegisterUnitEvent("UNIT_AURA", "player")
+else
+    frame:RegisterEvent("UNIT_AURA")
+end
+pcall(frame.RegisterEvent, frame, "BANKFRAME_OPENED")
+pcall(frame.RegisterEvent, frame, "BANKFRAME_CLOSED")
+pcall(frame.RegisterEvent, frame, "PLAYERBANKSLOTS_CHANGED")
+pcall(frame.RegisterEvent, frame, "PLAYERREAGENTBANKSLOTS_CHANGED")
+
+frame:SetScript("OnEvent", function(self, event, ...)
+    if event == "PLAYER_LOGIN" then
+        EnsureDB()
+        SeedPriceHistoryFromAuctionator()
+
+        if Auctionator and Auctionator.API and Auctionator.API.v1 and Auctionator.API.v1.RegisterForDBUpdate then
+            Auctionator.API.v1.RegisterForDBUpdate(ADDON_NAME, function()
+                UpdateSniperUI(true)
+                UpdateSessionUI()
+                if historyPanel:IsShown() then
+                    UpdateHistoryUI()
+                end
+            end)
+        end
+
+        prevBagGear = SafeBuildBagGearSnapshot()
+        ApplyHistoryColumnLayout()
+        UpdateSniperUI(false)
+        UpdateSessionUI()
+        UpdateHistoryUI()
+        print("|cff00ff00[SalvagerTracker]|r v" .. ADDON_VERSION .. " loaded. Type |cffffd700/st|r to open.")
+
+        local loginBankAlerts = {}
+        for _, row in ipairs(matRows) do
+            local alert = row.bankSellAlert
+            if alert and (alert.bankCount or 0) > 0 then
+                table.insert(loginBankAlerts, string.format("%dx %s (+%d%%)", alert.bankCount, row.name, alert.abovePct or 0))
+            end
+        end
+        if #loginBankAlerts > 0 then
+            PlayAlertSound()
+            print("|cff00ff00[SalvagerTracker] BANK SELL REMINDER:|r " .. table.concat(loginBankAlerts, ", "))
+        end
+
+    elseif event == "MAIL_SHOW" then
+        prevInbox, prevInboxMeta, prevTotalItems = BuildInboxSnapshot()
+        inboxInitialized = true
+
+    elseif event == "MAIL_CLOSED" then
+        inboxInitialized = false
+
+    elseif event == "MAIL_INBOX_UPDATE" then
+        local currInbox, currMeta, currTotalItems = BuildInboxSnapshot()
+
+        if session.active and inboxInitialized and currTotalItems < prevTotalItems then
+            local changed = false
+            for sig, oldCount in pairs(prevInbox) do
+                local newCount = currInbox[sig] or 0
+                if newCount < oldCount then
+                    local delta = oldCount - newCount
+                    local nameKey, bidStr, qtyStr = strsplit("|", sig)
+                    local bid = tonumber(bidStr) or 0
+                    local qty = tonumber(qtyStr) or 1
+                    local unitCost = (qty > 0) and math.floor(bid / qty) or bid
+
+                    session.mailSpend = session.mailSpend + (bid * delta)
+                    session.itemsBought = session.itemsBought + (qty * delta)
+
+                    local m = prevInboxMeta[sig]
+                    local itemID = m and m.itemID or 0
+                    local bracket = m and m.bracket or "Other"
+                    local baseName = StripRandomSuffix(nameKey)
+
+                    for _ = 1, (qty * delta) do
+                        table.insert(session.mailQueue, {
+                            itemID = itemID,
+                            name = nameKey,
+                            baseName = baseName,
+                            cost = unitCost,
+                            bracket = bracket,
+                        })
+                    end
+                    changed = true
+                end
+            end
+            if changed then
+                UpdateSessionUI()
+            end
+        end
+
+        prevInbox = currInbox
+        prevInboxMeta = currMeta
+        prevTotalItems = currTotalItems
+        inboxInitialized = true
+
+    elseif event == "BAG_UPDATE_DELAYED" then
+        if session.active then
+            if SafeDetectDisenchantedGear() then
+                UpdateSessionUI()
+            end
+        else
+            prevBagGear = SafeBuildBagGearSnapshot()
+        end
+        if combineUI.frame and combineUI.frame:IsShown() then
+            RefreshCombinePopup(false, true)
+        end
+
+    elseif event == "CHAT_MSG_LOOT" and session.active then
+        local msg = ...
+        if msg and (msg:find("You receive loot:") or msg:find("You receive item:")) then
+            local itemID = tonumber(msg:match("item:(%d+)"))
+            if itemID and MAT_NAMES[itemID] then
+                local qty = tonumber(msg:match("x(%d+)")) or 1
+                session.mats[itemID] = (session.mats[itemID] or 0) + qty
+
+                -- Always check if a new gear piece just disappeared from bags
+                SafeDetectDisenchantedGear()
+                CheckMissingSalvagerBuff()
+
+                -- If the head of deQueue already received loot AND another item is queued behind it,
+                -- advance to the next queued item
+                if #session.deQueue > 1 and session.deQueue[1].firstLootTime then
+                    table.remove(session.deQueue, 1)
+                end
+
+                if not CreditMaterialToActiveDE(itemID, qty) then
+                    -- Loot arrived before bag slot cleared; buffer until BAG_UPDATE_DELAYED
+                    table.insert(session.pendingLoot, { itemID = itemID, qty = qty })
+                end
+
+                UpdateSessionUI()
+            end
+        end
+
+    elseif event == "UNIT_AURA" then
+        local unit = ...
+        if unit == "player" then
+            SyncSalvagerBuffState()
+            if frame:IsShown() and sessionPanel:IsShown() then
+                UpdateBuffStatusUI()
+            end
+        end
+
+    elseif event == "BANKFRAME_OPENED" then
+        isBankOpen = true
+        UpdateBankCache()
+        if frame:IsShown() and sniperPanel:IsShown() then
+            UpdateSniperUI(false)
+        end
+        local bagMats = GetBagDEMaterials()
+        if #bagMats > 0 then
+            ShowBankMovePopup(bagMats)
+        else
+            bankMoveUI.frame:Hide()
+        end
+
+    elseif event == "BANKFRAME_CLOSED" then
+        isBankOpen = false
+        bankMoveUI.moveBtn:Enable()
+        bankMoveUI.frame:Hide()
+
+    elseif event == "PLAYERBANKSLOTS_CHANGED" or event == "PLAYERREAGENTBANKSLOTS_CHANGED" then
+        if isBankOpen or (BankFrame and BankFrame:IsShown()) then
+            UpdateBankCache()
+            if frame:IsShown() and sniperPanel:IsShown() then
+                UpdateSniperUI(false)
+            end
+        end
+    end
+end)
+
+------------------------------------------------------------
+-- 6. Button Handlers & Slash Commands
+------------------------------------------------------------
+local function ShowTab(tabName)
+    sniperPanel:Hide()
+    sessionPanel:Hide()
+    historyPanel:Hide()
+
+    if tabName == "sniper" then
+        sniperPanel:Show()
+        UpdateSniperUI(false)
+    elseif tabName == "session" then
+        sessionPanel:Show()
+        UpdateSessionUI()
+    elseif tabName == "history" then
+        historyPanel:Show()
+        UpdateHistoryUI()
+    end
+end
+
+tabSniperBtn:SetScript("OnClick", function() ShowTab("sniper") end)
+tabSessionBtn:SetScript("OnClick", function() ShowTab("session") end)
+tabHistoryBtn:SetScript("OnClick", function() ShowTab("history") end)
+
+bankMoveUI.moveBtn:SetScript("OnClick", function(self)
+    local list = GetBagDEMaterials()
+    if #list == 0 then
+        bankMoveUI.frame:Hide()
+        return
+    end
+    self:Disable()
+
+    local movedCount = 0
+    local function BankStillOpen()
+        return isBankOpen or (BankFrame and BankFrame:IsShown())
+    end
+
+    local function TryMoveEntry(entry)
+        local link = SafeGetBagItemLink(entry.bag, entry.slot)
+        local itemID = link and tonumber(link:match("item:(%d+)"))
+        if itemID and MAT_NAMES[itemID] and not LESSER_TO_GREATER[itemID] then
+            SafeUseContainerItem(entry.bag, entry.slot)
+            movedCount = movedCount + 1
+        end
+    end
+
+    local function FinishMove()
+        self:Enable()
+        bankMoveUI.frame:Hide()
+        if movedCount > 0 then
+            print(string.format("|cff00ff00[SalvagerTracker]|r Moved %d stack(s) of DE materials to bank.", movedCount))
+            if BankStillOpen() then
+                UpdateBankCache()
+            end
+            if frame:IsShown() then
+                UpdateSniperUI(false)
+            end
+        end
+    end
+
+    if not (C_Timer and C_Timer.After) then
+        for _, entry in ipairs(list) do
+            if not BankStillOpen() then break end
+            TryMoveEntry(entry)
+        end
+        FinishMove()
+        return
+    end
+
+    local function MoveStep(idx)
+        if not BankStillOpen() or idx > #list then
+            FinishMove()
+            return
+        end
+
+        TryMoveEntry(list[idx])
+
+        if idx < #list then
+            C_Timer.After(0.08, function() MoveStep(idx + 1) end)
+        else
+            C_Timer.After(0.10, FinishMove)
+        end
+    end
+
+    MoveStep(1)
+end)
+
+refreshBtn:SetScript("OnClick", function()
+    local ahOpen = (AuctionFrame and AuctionFrame:IsShown()) or (AuctionHouseFrame and AuctionHouseFrame:IsShown())
+    local api = Auctionator and Auctionator.API and Auctionator.API.v1
+    if ahOpen and api and (api.MultiSearchExact or api.MultiSearch) then
+        local searchTerms = {}
+        for _, m in ipairs(PRICE_DISPLAY_LIST) do
+            local itemName = SafeGetItemInfo(m.id)
+            if type(itemName) == "string" and itemName ~= "" then
+                table.insert(searchTerms, itemName)
+            end
+        end
+        if #searchTerms > 0 then
+            local ok
+            if api.MultiSearchExact then
+                ok = pcall(api.MultiSearchExact, ADDON_NAME, searchTerms)
+            else
+                ok = pcall(api.MultiSearch, ADDON_NAME, searchTerms)
+            end
+            if ok then
+                print(string.format("|cff00ff00[SalvagerTracker]|r Scanning %d enchanting materials on the AH...", #searchTerms))
+                return
+            end
+        end
+    elseif not ahOpen then
+        print("|cffffaa00[SalvagerTracker]|r Please open the Auction House before using Refresh AH to scan live prices.")
+    end
+
+    UpdateSniperUI(true)
+    UpdateSessionUI()
+    if historyPanel:IsShown() then
+        UpdateHistoryUI()
+    end
+end)
+
+salvCheck:SetScript("OnClick", function(self)
+    session.includeSalvager = self:GetChecked() and true or false
+    if session.includeSalvager then
+        if session.salvagerCost == 0 then
+            session.salvagerCost = GetSalvagerCraftCost()
+        end
+        if session.active then
+            session.hadSalvagerBuff = HasSalvagerBuff()
+        end
+    elseif session.active and not session.startTime then
+        session.startTime = GetTime()
+    end
+    UpdateSessionUI()
+end)
+
+startBtn:SetScript("OnClick", function()
+    ResetSession()
+    session.active = true
+    session.includeSalvager = salvCheck:GetChecked() and true or false
+    session.salvagerCost = GetSalvagerCraftCost()
+    if session.includeSalvager then
+        if HasSalvagerBuff() then
+            session.startTime = GetTime()
+            session.hadSalvagerBuff = true
+        else
+            session.startTime = nil
+            session.hadSalvagerBuff = false
+        end
+    else
+        session.startTime = GetTime()
+    end
+    startBtn:Disable()
+    stopBtn:Enable()
+    UpdateSessionUI()
+    prevBagGear = SafeBuildBagGearSnapshot()
+    if session.includeSalvager and not session.startTime then
+        print("|cff00ff00[SalvagerTracker]|r Batch started. Loot AH mail freely — 15:00 timer will start automatically when Arcane Salvager buff is detected.")
+    else
+        print("|cff00ff00[SalvagerTracker]|r Batch started (15:00 timer running). Open your AH mail and start disenchanting!")
+    end
+end)
+
+stopBtn:SetScript("OnClick", function()
+    EnsureDB()
+    session.elapsed = GetSessionElapsed()
+    session.active = false
+    startBtn:Enable()
+    stopBtn:Disable()
+    UpdateSessionUI()
+
+    local activeSalvCost = session.includeSalvager and session.salvagerCost or 0
+    local grossMats = ComputeMatsGrossValue(session.mats)
+    local netMats = math.floor(grossMats * 0.95)
+    local savedItems = GetTotalDisenchantedItems()
+    if savedItems <= 0 then
+        savedItems = session.itemsBought
+    end
+
+    table.insert(SalvagerTrackerDB.history, {
+        timestamp = date("%Y-%m-%d %H:%M"),
+        duration = FormatTime(session.elapsed),
+        bracket = DetectPrimaryBracket(),
+        items = savedItems,
+        mailSpend = session.mailSpend,
+        salvagerCost = activeSalvCost,
+        spend = session.mailSpend + activeSalvCost,
+        grossMats = grossMats,
+        netMats = netMats,
+        mats = CopyMatsTable(session.mats),
+        brackets = CopyBracketsTable(session.bracketStats),
+    })
+
+    historyUI.page = 1
+    if historyPanel:IsShown() then
+        UpdateHistoryUI()
+    end
+    print("|cffffaa00[SalvagerTracker]|r Batch stopped at " .. FormatTime(session.elapsed) .. " and saved to history (#" .. #SalvagerTrackerDB.history .. ").")
+    RefreshCombinePopup(true, false)
+end)
+
+resetBtn:SetScript("OnClick", function()
+    ResetSession()
+    prevBagGear = SafeBuildBagGearSnapshot()
+    startBtn:Enable()
+    stopBtn:Disable()
+    UpdateSessionUI()
+end)
+
+resetTimerBtn:SetScript("OnClick", function()
+    ResetTimerOnly()
+    UpdateTimerUI()
+    if session.active then
+        if session.includeSalvager and not session.startTime then
+            print("|cff00ff00[SalvagerTracker]|r Timer reset to 15:00 — waiting for Arcane Salvager buff (batch items & spend kept).")
+        else
+            print("|cff00ff00[SalvagerTracker]|r Arcane Salvager timer reset to 15:00 (batch items & spend kept).")
+        end
+    else
+        print("|cffffaa00[SalvagerTracker]|r Timer cleared to 00:00.")
+    end
+end)
+
+exportBtn:SetScript("OnClick", function()
+    exportState.mode = "session"
+    exportState.historyIndex = nil
+    RefreshExportBox()
+    exportFrame:Show()
+end)
+
+local function FindMaterialByQuery(query)
+    if not query or query == "" then return nil end
+    local q = query:lower()
+    local idNum = tonumber(q)
+    for _, m in ipairs(PRICE_DISPLAY_LIST) do
+        if idNum and m.id == idNum then
+            return m
+        elseif m.name:lower():find(q, 1, true) then
+            return m
+        end
+    end
+    return nil
+end
+
+SLASH_SALVAGERTRACKER1 = "/st"
+SLASH_SALVAGERTRACKER2 = "/salvager"
+SlashCmdList["SALVAGERTRACKER"] = function(msg)
+    EnsureDB()
+    local trimmed = (msg or ""):match("^%s*(.-)%s*$")
+    local cmd, arg1, arg2 = trimmed:match("^(%S+)%s*(%S*)%s*(%S*)$")
+    cmd = cmd and cmd:lower() or ""
+
+    if cmd == "low" then
+        local val = tonumber(arg1)
+        if val and val >= 10 and val < SalvagerTrackerDB.thresholds.high then
+            SalvagerTrackerDB.thresholds.low = math.floor(val + 0.5)
+            UpdateSniperUI(false)
+            print(string.format("|cff00ff00[SalvagerTracker]|r Low [HOLD] threshold set to |cffff3333<= %d%%|r.", SalvagerTrackerDB.thresholds.low))
+        else
+            print("|cffff4444[SalvagerTracker]|r Usage: /st low <percent> (e.g., /st low 85; must be below High %).")
+        end
+        return
+
+    elseif cmd == "high" then
+        local val = tonumber(arg1)
+        if val and val > SalvagerTrackerDB.thresholds.low and val <= 500 then
+            SalvagerTrackerDB.thresholds.high = math.floor(val + 0.5)
+            UpdateSniperUI(false)
+            print(string.format("|cff00ff00[SalvagerTracker]|r High [SELL!] threshold set to |cff00ff00>= %d%%|r.", SalvagerTrackerDB.thresholds.high))
+        else
+            print("|cffff4444[SalvagerTracker]|r Usage: /st high <percent> (e.g., /st high 120; must be above Low %).")
+        end
+        return
+
+    elseif cmd == "target" then
+        local mat = FindMaterialByQuery(arg1)
+        if not mat then
+            print("|cffff4444[SalvagerTracker]|r Material not found. Usage: /st target <name|id> <silver|clear> (e.g., /st target vision 8.5)")
+            return
+        end
+        if arg2 and arg2:lower() == "clear" then
+            SalvagerTrackerDB.targets[mat.id] = nil
+            UpdateSniperUI(false)
+            print("|cffffaa00[SalvagerTracker]|r Cleared custom target for " .. mat.name .. " (using dbmarket / rolling avg).")
+        else
+            local silver = tonumber(arg2)
+            if silver and silver > 0 then
+                SalvagerTrackerDB.targets[mat.id] = math.floor(silver * 100 + 0.5)
+                UpdateSniperUI(false)
+                print(string.format("|cff00ff00[SalvagerTracker]|r Target baseline for %s set to %.2fs.", mat.name, silver))
+            else
+                print("|cffff4444[SalvagerTracker]|r Usage: /st target <name|id> <silver|clear> (e.g., /st target eternal 345)")
+            end
+        end
+        return
+
+    elseif cmd == "debug" then
+        local bagCount = 0
+        for _, info in pairs(prevBagGear) do bagCount = bagCount + (info.count or 0) end
+        local head = session.deQueue[1]
+        local deStr = head and (head.bracket .. " (" .. FormatMoney(head.cost) .. ")") or "none"
+        print(string.format("|cffffd700[ST Debug]|r Active=%s | BagGear=%d | MailQueue=%d | DEQueue=%d | PendingLoot=%d | Saved=%d | HeadDE=%s",
+            tostring(session.active), bagCount, #session.mailQueue, #session.deQueue, #session.pendingLoot, #SalvagerTrackerDB.history, deStr))
+        return
+    end
+
+    if frame:IsShown() then
+        frame:Hide()
+    else
+        UpdateSniperUI(false)
+        UpdateSessionUI()
+        UpdateHistoryUI()
+        frame:Show()
+    end
+end

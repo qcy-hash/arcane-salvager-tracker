@@ -1,0 +1,5 @@
+pro.lua
+*.bak
+*.zip
+.DS_Store
+Thumbs.db
