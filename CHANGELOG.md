@@ -2,6 +2,16 @@
 
 All notable changes to **Salvager Tracker** (`Arcane Salvager Tracker`) will be documented in this file.
 
+## v4.1.1 (2026-12-17)
+
+- **DE / Mail 10-Second Wind-Down Cutoff:** Stopped the AH mail opener (`Open Bought Mail` / `Take 1`) completely once **10 seconds** remain on the Arcane Salvager buff (`MAIL_STOP_REMAINING_SEC = 10`), keeping bag disenchanting enabled so remaining items in bags finish disenchanting and resetting cleanly when the buff expires or is refreshed above 10s.
+
+## v4.1.0 (2026-12-17)
+
+- **Floating AH Launcher Button:** Added a draggable `Salvager Tracker` button (`SalvagerTrackerAHButton`) docked to `AuctionHouseFrame` with persistent saved coordinates (`Left-Click` toggles the main window, `Right-Click` starts or stops `Scan Mats`).
+- **Scan Mats Progress & Stale-Price Glow:** Compacted in-progress text to `Scan X/Y`, adjusted button sizing, and added a pulsing gold glow whenever material prices are missing or older than 1 hour (`> 3600s`) with automatic UI/age refreshes.
+- **Un-Disenchantable Blacklist (`Disenchant.lua`):** Added a built-in un-disenchantable item table (`BUILTIN_NO_DE`) and persistent auto-learning (`SalvagerTrackerDB.noDE` on `SPELL_FAILED_CANT_BE_DISENCHANTED`) so non-disenchantable gear is skipped automatically by the DE queue.
+
 ## v4.0 (2026-12-17)
 
 - **Built-in Enchanting Material AH Scanner:** Added a standalone `Scan Mats` scanner (lowest-10% average, bait-resistant) that updates Market Prices, Price History, and craft costs directly from the AH without requiring Auctionator. Removed the redundant `Refresh AH` button.

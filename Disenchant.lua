@@ -5,6 +5,7 @@ local AH = C_AuctionHouse
 local DISENCHANT_SPELL = 13262
 local SALVAGER_AURA_SPELL = 1283701
 local BUFF_CUTOFF_SEC = 150 -- 2:30 remaining cutoff for bulk mail
+local MAIL_STOP_REMAINING_SEC = 10 -- Halt mail completely with 10s left so bagged items finish DEing
 
 local CLASS_WEAPON = 2
 local CLASS_ARMOR = 4
@@ -68,7 +69,9 @@ local mailState = {
     running = false,
     windDown = false,
     windDownAlerted = false,
+    windDownStopped = false,
     buffExpiredStopped = false,
+    lastWindDownSec = nil,
     pausedFull = false,
     waitingUpdate = false,
     inFlightUntil = 0,
@@ -92,6 +95,9 @@ local function EnsureDEDB()
     if type(SalvagerTrackerDB.deNeverList) ~= "table" then
         SalvagerTrackerDB.deNeverList = {}
     end
+    if type(SalvagerTrackerDB.noDE) ~= "table" then
+        SalvagerTrackerDB.noDE = {}
+    end
     if SalvagerTrackerDB.deRequireBuff == nil then
         SalvagerTrackerDB.deRequireBuff = true
     end
@@ -102,6 +108,234 @@ local function EnsureDEDB()
         SalvagerTrackerDB.deKeepFreeSlots = 3
     end
     SalvagerTrackerDB.deKeepFreeSlots = math.max(0, math.min(20, math.floor(SalvagerTrackerDB.deKeepFreeSlots + 0.5)))
+end
+
+-- Built-in un-disenchantable armor/weapon itemIDs (ported from _ref/DustFlip/Core/NoDisenchant.lua, includes 249234 Dreambough Wand)
+local BUILTIN_NO_DE = {}
+do
+    local function addIDs(ids)
+        for i = 1, #ids do
+            BUILTIN_NO_DE[ids[i]] = true
+        end
+    end
+    -- Forever client un-disenchantable items
+    addIDs({
+        4614, 11287, 11288, 11289, 12185, 12584, 15200, 16315, 16335, 16336, 16337, 16341, 16342, 16345,
+        16367, 16369, 16370, 16391, 16392, 16393, 16394, 16395, 16396, 16397, 16398, 16399, 16400, 16401,
+        16402, 16403, 16404, 16405, 16406, 16407, 16409, 16410, 16411, 16412, 16413, 16414, 16415, 16416,
+        16417, 16418, 16419, 16420, 16421, 16422, 16423, 16424, 16425, 16426, 16427, 16428, 16429, 16430,
+        16431, 16432, 16433, 16434, 16435, 16436, 16437, 16438, 16439, 16440, 16441, 16442, 16443, 16444,
+        16445, 16446, 16447, 16448, 16449, 16450, 16451, 16452, 16453, 16454, 16455, 16456, 16457, 16458,
+        16459, 16460, 16461, 16462, 16463, 16464, 16465, 16466, 16467, 16468, 16469, 16470, 16471, 16472,
+        16473, 16474, 16475, 16476, 16477, 16478, 16479, 16480, 16481, 16482, 16483, 16484, 16485, 16486,
+        16487, 16488, 16489, 16490, 16491, 16492, 16493, 16494, 16495, 16496, 16497, 16498, 16499, 16500,
+        16501, 16502, 16503, 16504, 16505, 16506, 16507, 16508, 16509, 16510, 16511, 16512, 16513, 16514,
+        16515, 16516, 16517, 16518, 16519, 16520, 16521, 16522, 16523, 16524, 16525, 16527, 16528, 16529,
+        16530, 16531, 16532, 16533, 16534, 16535, 16536, 16537, 16538, 16539, 16540, 16541, 16542, 16543,
+        16544, 16545, 16546, 16547, 16548, 16549, 16550, 16551, 16552, 16553, 16554, 16555, 16556, 16557,
+        16558, 16559, 16560, 16561, 16562, 16563, 16564, 16565, 16566, 16567, 16568, 16569, 16570, 16571,
+        16572, 16573, 16574, 16575, 16576, 16577, 16578, 16579, 16580, 17562, 17563, 17564, 17565, 17566,
+        17567, 17568, 17569, 17570, 17571, 17572, 17573, 17574, 17575, 17576, 17577, 17578, 17579, 17580,
+        17581, 17582, 17583, 17584, 17585, 17586, 17587, 17588, 17589, 17590, 17591, 17592, 17593, 17594,
+        17595, 17596, 17597, 17598, 17599, 17600, 17601, 17602, 17603, 17604, 17605, 17606, 17607, 17608,
+        17609, 17610, 17611, 17612, 17613, 17614, 17615, 17616, 17617, 17618, 17619, 17620, 17621, 17622,
+        17623, 17624, 17625, 17690, 17691, 17900, 17901, 17902, 17903, 17904, 17905, 17906, 17907, 17908,
+        17909, 18427, 18428, 18429, 18430, 18432, 18434, 18435, 18436, 18437, 18440, 18441, 18442, 18443,
+        18444, 18445, 18447, 18448, 18449, 18452, 18453, 18454, 18455, 18456, 18457, 18461, 18713, 18715,
+        18747, 18825, 18826, 18827, 18828, 18830, 18831, 18833, 18834, 18835, 18836, 18837, 18838, 18840,
+        18843, 18844, 18845, 18846, 18847, 18848, 18849, 18850, 18851, 18852, 18853, 18854, 18855, 18856,
+        18857, 18858, 18859, 18860, 18862, 18863, 18864, 18865, 18866, 18867, 18868, 18869, 18871, 18873,
+        18874, 18876, 18877, 19083, 19084, 19085, 19086, 19087, 19088, 19089, 19090, 19091, 19092, 19093,
+        19094, 19095, 19096, 19097, 19098, 19099, 19100, 19101, 19102, 19103, 19104, 19308, 19309, 19310,
+        19311, 19312, 19315, 19321, 19323, 19324, 19325, 19510, 19511, 19512, 19513, 19514, 19515, 19516,
+        19517, 19518, 19519, 19520, 19521, 19522, 19523, 19524, 19525, 19526, 19527, 19528, 19529, 19530,
+        19531, 19532, 19533, 19534, 19535, 19536, 19537, 19538, 19539, 19540, 19541, 19542, 19543, 19544,
+        19545, 19546, 19547, 19548, 19549, 19550, 19551, 19552, 19553, 19554, 19555, 19556, 19557, 19558,
+        19559, 19560, 19561, 19562, 19563, 19564, 19565, 19566, 19567, 19568, 19569, 19570, 19571, 19572,
+        19573, 19574, 19575, 19576, 19577, 19578, 19579, 19580, 19581, 19582, 19583, 19584, 19585, 19586,
+        19587, 19588, 19589, 19590, 19591, 19592, 19593, 19594, 19595, 19596, 19597, 19598, 19599, 19600,
+        19601, 19602, 19603, 19604, 19605, 19606, 19607, 19608, 19609, 19610, 19611, 19612, 19613, 19614,
+        19615, 19616, 19617, 19618, 19619, 19620, 19621, 19822, 19823, 19824, 19825, 19826, 19827, 19828,
+        19829, 19830, 19831, 19832, 19833, 19834, 19835, 19836, 19838, 19839, 19840, 19841, 19842, 19843,
+        19844, 19845, 19846, 19847, 19848, 19849, 19972, 20033, 20034, 20041, 20042, 20043, 20044, 20045,
+        20046, 20047, 20048, 20049, 20050, 20051, 20052, 20053, 20054, 20055, 20056, 20057, 20058, 20059,
+        20060, 20061, 20068, 20069, 20070, 20071, 20072, 20073, 20088, 20089, 20090, 20091, 20092, 20093,
+        20094, 20095, 20096, 20097, 20098, 20099, 20100, 20101, 20102, 20103, 20104, 20105, 20106, 20107,
+        20108, 20109, 20110, 20111, 20112, 20113, 20114, 20115, 20116, 20117, 20118, 20119, 20120, 20121,
+        20122, 20123, 20124, 20125, 20126, 20127, 20128, 20129, 20145, 20150, 20151, 20152, 20153, 20154,
+        20155, 20156, 20157, 20158, 20159, 20160, 20161, 20162, 20163, 20164, 20165, 20166, 20167, 20168,
+        20169, 20170, 20171, 20172, 20173, 20174, 20175, 20176, 20177, 20178, 20179, 20180, 20181, 20182,
+        20183, 20184, 20185, 20186, 20187, 20188, 20189, 20190, 20191, 20192, 20193, 20194, 20195, 20196,
+        20197, 20198, 20199, 20200, 20201, 20202, 20203, 20204, 20205, 20206, 20207, 20208, 20209, 20210,
+        20211, 20212, 20214, 20220, 20241, 20283, 20406, 20407, 20408, 20425, 20426, 20427, 20428, 20429,
+        20430, 20431, 20434, 20437, 20438, 20439, 20440, 20441, 20442, 20443, 20444, 20487, 20488, 21115,
+        21116, 21117, 21118, 21119, 21120, 21189, 21190, 21196, 21197, 21198, 21199, 21200, 21201, 21202,
+        21203, 21204, 21205, 21206, 21207, 21208, 21209, 21210, 21326, 21392, 21393, 21394, 21395, 21396,
+        21397, 21398, 21399, 21400, 21401, 21402, 21403, 21404, 21405, 21406, 21407, 21408, 21409, 21410,
+        21411, 21412, 21413, 21414, 21415, 21416, 21417, 21418, 21563, 21565, 21566, 21567, 21568, 22651,
+        22672, 22673, 22676, 22740, 22741, 22742, 22743, 22744, 22745, 22747, 22748, 22749, 22750, 22752,
+        22753, 22843, 22852, 22855, 22856, 22857, 22858, 22859, 22860, 22862, 22863, 22864, 22865, 22867,
+        22868, 22869, 22870, 22872, 22873, 22874, 22875, 22876, 22877, 22878, 22879, 22880, 22881, 22882,
+        22883, 22884, 22885, 22886, 22887, 23206, 23207, 23243, 23244, 23251, 23252, 23253, 23254, 23255,
+        23256, 23257, 23258, 23259, 23260, 23261, 23262, 23263, 23264, 23272, 23273, 23274, 23275, 23276,
+        23277, 23278, 23279, 23280, 23281, 23282, 23283, 23284, 23285, 23286, 23287, 23288, 23289, 23290,
+        23291, 23292, 23293, 23294, 23295, 23296, 23297, 23298, 23299, 23300, 23301, 23302, 23303, 23304,
+        23305, 23306, 23307, 23308, 23309, 23310, 23311, 23312, 23313, 23314, 23315, 23316, 23317, 23318,
+        23319, 23451, 23452, 23453, 23454, 23455, 23456, 23464, 23465, 23466, 23467, 23468, 23469, 23558,
+        23570, 44803, 49715, 205420, 206381, 206382, 206386, 206387, 206388, 206954, 208414, 208689, 208849,
+        208851, 209611, 209612, 209613, 209614, 209615, 209616, 209617, 209618, 209619, 209620, 209621,
+        209622, 209623, 209624, 209625, 209626, 210195, 210534, 211472, 217287, 219345, 220915, 221344,
+        225838, 227444, 234819, 235044, 249144, 249232, 249234, 249237, 249385, 266151, 266152, 268484,
+        268873, 270084, 271720, 271903, 271904, 271905, 271906, 271908, 271909, 271910, 271911, 271913,
+        271914, 271915, 271916, 271917, 271918, 271919, 271920, 271940, 271941, 271945, 271946, 271955,
+        272059, 272060, 272061, 272062, 272064, 272065, 272066, 272067, 272068, 272069, 272070, 272071,
+        272072, 272073, 272074, 272075, 272095, 272096, 272097, 272098, 272105, 272451, 272452, 272453,
+        272454, 272455, 272456, 272457, 272458, 272459, 272461, 272462, 272463, 272464, 272465, 272467,
+        272468, 272469, 272470, 272471, 272472, 272473, 272474, 272475, 272476, 272477, 272478, 272479,
+        272480, 272481, 272483, 272484, 272485, 272486, 272487, 272488, 272489, 272490, 272492, 272494,
+        272495, 272496, 272497, 272498, 272499, 272500, 272501, 272502, 272503, 272504, 272505, 272506,
+        272507, 272508, 272509, 272510, 272511, 272512, 272513, 272514, 272515, 272516, 272517, 272518,
+        272519, 272520, 272521, 272522, 272523, 272524, 272525, 272526, 272527, 272528, 272529, 272530,
+        272531, 272532, 272533, 272534, 272535, 272536, 272537, 272538, 272539, 272540, 272541, 272542,
+        272543, 272544, 272545, 272548, 272549, 272550, 272551, 272552, 272553, 272554, 272555, 272556,
+        272557, 272558, 272559, 272560, 272561, 272562, 272563, 272564, 272565, 272566, 272567, 272568,
+        272569, 272570, 272571, 272572, 272573, 272574, 272575, 272576, 272577, 272578, 272579, 272580,
+        272581, 272582, 272589, 272591, 272592, 272593, 272594, 272595, 272596, 272597, 272598, 272599,
+        272600, 272601, 272602, 272603, 272604, 272606, 272608, 272609, 272611, 272614, 272617, 272619,
+        272625, 272626, 272627, 272630, 272634, 272636, 272637, 272640, 272641, 272642, 272643, 272647,
+        272648, 272649, 272650, 272656, 272657, 272663, 272669, 272670, 272671, 272677, 272678, 272680,
+        272681, 272682, 272683, 272684, 272685, 272686, 272693, 272698, 272699, 272700, 272701, 272702,
+        272703, 272704, 272705, 272706, 272707, 272708, 272709, 272710, 272711, 272712, 272713, 272715,
+        272716, 272717, 272718, 272719, 272720, 272721, 272722, 272723, 272724, 272725, 272726, 272727,
+        272728, 272729, 272730, 272731, 272732, 272733, 272734, 272735, 272736, 272737, 272738, 272739,
+        272740, 272741, 272742, 272743, 272744, 272745, 272746, 272747, 272748, 272749, 272750, 272751,
+        272752, 272753, 272754, 272755, 272756, 272757, 272758, 272759, 272760, 272761, 272762, 272763,
+        272764, 272765, 272766, 272767, 272768, 272769, 272770, 272771, 272772, 272773, 272774, 272775,
+        272776, 272777, 272778, 272779, 272780, 272781, 272782, 272783, 272784, 272785, 272786, 272787,
+        272788, 272789, 272790, 272791, 272792, 272793, 272794, 272795, 272796, 272797, 272800, 272801,
+        272802, 272803, 272804, 272805, 272806, 272807, 272808, 272809, 272810, 272811, 272812, 272813,
+        272814, 272815, 272816, 272817, 272818, 272819, 272820, 272821, 272822, 272823, 272824, 272825,
+        272828, 272830, 272834, 272835, 272838, 272839, 272840, 272841, 272842, 272843, 272844, 272845,
+        272846, 272847, 272848, 272849, 272850, 272851, 272852, 272853, 272854, 272855, 272856, 272857,
+        272858, 272859, 273324, 273325, 273327, 273328, 273329, 273330, 273331, 273332, 273333, 273334,
+        273336, 273337, 273338, 273339, 273340, 273341, 273342, 273343, 273344, 273345, 273346, 273347,
+        273348, 273349, 273350, 273351, 273352, 273353, 273355, 273356, 273357, 273358, 273359, 273360,
+        273361, 273362, 273363, 273364, 273365, 273366, 273367, 273368, 273369, 273370, 273371, 273372,
+        273373, 273374, 273375, 273377, 273378, 273379, 273380, 273381, 273382, 273383, 273384, 273385,
+        273386, 273387, 273388, 273389, 273390, 273391, 273392, 273393, 273394, 273395, 273396, 273397,
+        273398, 273399, 273400, 273401, 273402, 273403, 273404, 273405, 273406, 273407, 273408, 273409,
+        273410, 273411, 273412, 273413, 273414, 273415, 273416, 273417, 273418, 273419, 273420, 273421,
+        273422, 273423, 273424, 273425, 273426, 273427, 273428, 273429, 273430, 273431, 273432, 273433,
+        273434, 273435, 273436, 273443, 273444, 273445, 273447, 273448, 273449, 273450, 274021, 274022,
+        274023, 274024, 274027, 274176, 274177, 274178, 274179, 274180, 274181, 274182, 274183, 274184,
+        274185, 274186, 274187, 274188, 274189, 274190, 274192, 274193, 274194, 274195, 274196, 274197,
+        274198, 274199, 274200, 274201, 274202, 274203, 274204, 274205, 274206, 274207, 274208, 274209,
+        274210, 274211, 274212, 274213, 274214, 274215, 274217, 274218, 274219, 274220, 274221, 274222,
+        274223, 274224, 274225, 274226, 274227, 274228, 274229, 274230, 274231, 274232, 274233, 274234,
+        274235, 274236, 274237, 274238, 274239, 274240, 274241, 274244, 274245, 274246, 274247, 274248,
+        274249, 274250, 274251, 274252, 274253, 274254, 274255, 274256, 274257, 274258, 274259, 274417,
+        274418, 274419, 274420, 274444, 274445, 274740, 274741, 274742, 274743, 274744, 274745, 274746,
+        274747, 274748, 274749, 274750, 274751, 274752, 274753, 274754, 274755, 274756, 274757, 274758,
+        274759, 274760, 274761, 274968, 274969, 275229, 275238, 275239, 275240, 275241, 275242, 275243,
+        275244, 275437, 275968, 275969, 275970, 275971, 275972, 275973, 275974, 275975, 275976, 275977,
+        275979, 275980, 275981, 275982, 275983, 275984, 276199, 276200, 276201, 276202, 276203, 276204,
+        276274, 278157, 278158, 278468, 278469, 281685, 281686, 281687, 281688, 281689, 281690, 281691,
+        281692, 281693, 281694, 281695, 281696, 281697, 281698, 281699, 281700, 281701, 281702, 281703,
+        281704, 281705, 281706, 281707, 281708, 281709, 281710, 281711, 281712, 281713, 281714, 281715,
+        281716, 281717, 281718, 281719, 281720, 281721, 281722, 281723, 281724, 281725, 281727, 281728,
+        281729, 281730, 281731, 281732, 281733, 285352, 285353, 287620, 287621, 287622, 287623, 287624,
+        287625, 287626, 287627, 287628, 287648, 289303,
+    })
+    -- Classic-only un-disenchantable items
+    addIDs({
+        5387, 11290, 13209, 16526, 18348, 18438, 19812, 208196, 208484, 209420, 210696, 211500, 211856,
+        211857, 212580, 212581, 212582, 212583, 212584, 212585, 212586, 212587, 212588, 212589, 212590,
+        213087, 213088, 215371, 216495, 216496, 216497, 216498, 216499, 216500, 216501, 216502, 216503,
+        216504, 216505, 216506, 216507, 216508, 216509, 216510, 216511, 216512, 216513, 216516, 216517,
+        216518, 216519, 216520, 216521, 216522, 216607, 216615, 216620, 216621, 216622, 216623, 216698,
+        216699, 216700, 216701, 216702, 216703, 216704, 216705, 216706, 216707, 216884, 216938, 216939,
+        216941, 219022, 219023, 219024, 219135, 219136, 219137, 219223, 219326, 219343, 220173, 220536,
+        220621, 220649, 220794, 220795, 220796, 220797, 220798, 220799, 220800, 220801, 220803, 220804,
+        220806, 220807, 220808, 220809, 220810, 220811, 220812, 220813, 220814, 220815, 220816, 220817,
+        220818, 220819, 220820, 220821, 220822, 220823, 220824, 220825, 220826, 220827, 220828, 220829,
+        220830, 220831, 220832, 220833, 220834, 220835, 220836, 220837, 220838, 220839, 220840, 220841,
+        220842, 220843, 220844, 220845, 220846, 220847, 220848, 220849, 220850, 220851, 220852, 220853,
+        220854, 220855, 220856, 220857, 220858, 220859, 220860, 220861, 220862, 220863, 220864, 220865,
+        220866, 220867, 220868, 220869, 220870, 220871, 220872, 220873, 220874, 220875, 220876, 220877,
+        220878, 220879, 220880, 220881, 220882, 220883, 220884, 220885, 220886, 220887, 220888, 220889,
+        220890, 220891, 220892, 220893, 220894, 220895, 220896, 220897, 220898, 220899, 220900, 220901,
+        220902, 220903, 220904, 220905, 220906, 220907, 220908, 220909, 221193, 221369, 221374, 221376,
+        221377, 221378, 221379, 221380, 221381, 221382, 221383, 221384, 221385, 221386, 221387, 221388,
+        221389, 221390, 221391, 221392, 221393, 221394, 221395, 221396, 221397, 221398, 221399, 221400,
+        221401, 221402, 221403, 221404, 221405, 221406, 221407, 221408, 221409, 221410, 221411, 221412,
+        221413, 221414, 221415, 221416, 221417, 221419, 221420, 221421, 221422, 221423, 221424, 221425,
+        221426, 221427, 221429, 221430, 221431, 221432, 221434, 221435, 221436, 221437, 221438, 221439,
+        221440, 221441, 221442, 221443, 221446, 221447, 221448, 221450, 221451, 221452, 221453, 221454,
+        221455, 221456, 221457, 221458, 221459, 221460, 221462, 221463, 221464, 221465, 221466, 221467,
+        221468, 221469, 223073, 223074, 223075, 223076, 223077, 223078, 223164, 223167, 223169, 223172,
+        223186, 223192, 223193, 223194, 223195, 223196, 223197, 224004, 224005, 224006, 224281, 224282,
+        225893, 227042, 227043, 227044, 227045, 227046, 227047, 227048, 227049, 227050, 227051, 227052,
+        227053, 227054, 227055, 227056, 227057, 227058, 227059, 227060, 227061, 227062, 227063, 227064,
+        227065, 227066, 227067, 227068, 227069, 227070, 227071, 227072, 227073, 227074, 227075, 227076,
+        227077, 227078, 227079, 227080, 227081, 227082, 227083, 227084, 227085, 227086, 227087, 227088,
+        227089, 227090, 227091, 227092, 227093, 227094, 227095, 227096, 227097, 227098, 227099, 227100,
+        227101, 227102, 227103, 227104, 227105, 227106, 227107, 227108, 227109, 227110, 227111, 227112,
+        227113, 227114, 227115, 227116, 227117, 227118, 227119, 227120, 227121, 227122, 227123, 227124,
+        227125, 227126, 227127, 227128, 227129, 227130, 227131, 227132, 227133, 227134, 227135, 227136,
+        227137, 227138, 227139, 227140, 227141, 227142, 227143, 227144, 227145, 227146, 227147, 227148,
+        227149, 227150, 227151, 227152, 227153, 227154, 227155, 227156, 227157, 227158, 227159, 227160,
+        227161, 227162, 227163, 227164, 227165, 227166, 227167, 227168, 227169, 227170, 227171, 227172,
+        227173, 227174, 227175, 227176, 227177, 227178, 227179, 227180, 227181, 227182, 227183, 227184,
+        227185, 227186, 227187, 227188, 227189, 227190, 227191, 227192, 227193, 227194, 227195, 227196,
+        227197, 227198, 227199, 227200, 227201, 227202, 227203, 227204, 227205, 227206, 227207, 227915,
+        227923, 228172, 228184, 228332, 228334, 228410, 228432, 228498, 228679, 230002, 231316, 231317,
+        231318, 231319, 231320, 231321, 231322, 231323, 231324, 231325, 231326, 231327, 231328, 231329,
+        231330, 231331, 231332, 231333, 231334, 231335, 231336, 231337, 231338, 231339, 231340, 231341,
+        231342, 231343, 231346, 231347, 231348, 231349, 231350, 231351, 231352, 231353, 231530, 231531,
+        231532, 231533, 231534, 231535, 231536, 231537, 231538, 231539, 231540, 231541, 231543, 231544,
+        231545, 231546, 231547, 231548, 231549, 231551, 231552, 231553, 231554, 231555, 231557, 231558,
+        231560, 231561, 231562, 231563, 231564, 231565, 231566, 231567, 231568, 231569, 231570, 231571,
+        231572, 231573, 231574, 231575, 231576, 231577, 231578, 231579, 231580, 231581, 231582, 231583,
+        231584, 231585, 231586, 231587, 231588, 231589, 231590, 231591, 231592, 231593, 231594, 231595,
+        231596, 231597, 231598, 231599, 231600, 231601, 231602, 231603, 231604, 231605, 231606, 231607,
+        231608, 231609, 231610, 231611, 231612, 231613, 231614, 231615, 231616, 231617, 231618, 231619,
+        231620, 231621, 231622, 231623, 231624, 231626, 231627, 231628, 231630, 231631, 231632, 231633,
+        231634, 231635, 231639, 231640, 231641, 231643, 231645, 231646, 231647, 231648, 231649, 231650,
+        231651, 231652, 231653, 231654, 231655, 231656, 231657, 231658, 231659, 231660, 231661, 231662,
+        231663, 231664, 231665, 231666, 231667, 231668, 231669, 231670, 231671, 231672, 231673, 231674,
+        231675, 231676, 231677, 231678, 231679, 231680, 231681, 231682, 231683, 231684, 231685, 231686,
+        231687, 231688, 231689, 231690, 231691, 231692, 231693, 231694, 231695, 231696, 231697, 231698,
+        231699, 231700, 231701, 231702, 231703, 231704, 231705, 231706, 233417, 233418, 233419, 233420,
+        233421, 233422, 233423, 233424, 233425, 233426, 233427, 233428, 233429, 233430, 233431, 233432,
+        233433, 233434, 233435, 233436, 233437, 233438, 233439, 233440, 233441, 233442, 233443, 233627,
+        233628, 233724, 233725, 233726, 233727, 233728, 233741, 233742, 233743, 233744, 233745, 233746,
+        233747, 233748, 233749, 233750, 233751, 233752, 233753, 233754, 233755, 233756, 233757, 233758,
+        233759, 233760, 233761, 233762, 233763, 233764, 233765, 233766, 233767, 233768, 233769, 233770,
+        233771, 233772, 233773, 233774, 233775, 233776, 233777, 233778, 233779, 233780, 233781, 233782,
+        233783, 233784, 233785, 233786, 233787, 233788, 233789, 233790, 234016, 234017, 234018, 234019,
+        234020, 234021, 234022, 234023, 234024, 234025, 234026, 234027, 234028, 234029, 234030, 234031,
+        234032, 234033, 234034, 234035, 234198, 234199, 234200, 234201, 234202, 234436, 234437, 234438,
+        234439, 234440, 234463, 234542, 234543, 234545, 234546, 234547, 234548, 234549, 234550, 234551,
+        234552, 234553, 234554, 234555, 234556, 234557, 234558, 234559, 234560, 234561, 234562, 234563,
+        234564, 234565, 234566, 234567, 234568, 234569, 234570, 234571, 234574, 234576, 234578, 234579,
+        234580, 234581, 234582, 234583, 234584, 234585, 234586, 234587, 234588, 234589, 234590, 234614,
+        234761, 234964, 234965, 234966, 234967, 234968, 235005, 235006, 235007, 235008, 235009, 235010,
+        235011, 235012, 235013, 235473, 235474, 235476, 235477, 235478, 235479, 235480, 235481, 236351,
+        236352, 237278, 237279, 237280, 237281, 237282, 237283, 237285, 237286, 237287, 237288, 237289,
+        237814, 237815, 237817, 237818, 237819, 237820, 237821, 237822, 237823, 237824, 237825, 237826,
+        242314, 242315, 242316, 242317,
+    })
+end
+
+function ns.IsUnDisenchantable(itemID)
+    local id = tonumber(itemID)
+    if not id then return false end
+    if BUILTIN_NO_DE[id] then return true end
+    if deState.noDE[id] then return true end
+    if SalvagerTrackerDB and type(SalvagerTrackerDB.noDE) == "table" and SalvagerTrackerDB.noDE[id] then
+        return true
+    end
+    return false
 end
 
 local function IsSecret(val)
@@ -348,7 +582,7 @@ local function IsSlotSafeTarget(bag, slot, guid)
     if not itemID or locked then return false end
     if guid and SafeGetSlotGUID(bag, slot, itemID, link) ~= guid then return false end
     EnsureDEDB()
-    if SalvagerTrackerDB.deNeverList[itemID] or deState.noDE[itemID] then return false end
+    if SalvagerTrackerDB.deNeverList[itemID] or ns.IsUnDisenchantable(itemID) then return false end
     if IsInEquipmentSet(bag, slot) then return false end
     local ok = IsDisenchantableGear(itemID, link, quality)
     return ok and true or false
@@ -366,7 +600,7 @@ local function ScanDisenchantQueue()
             local itemID, link, quality, locked = SafeGetBagSlotInfo(bag, slot)
             if itemID and not locked
                 and not SalvagerTrackerDB.deNeverList[itemID]
-                and not deState.noDE[itemID]
+                and not ns.IsUnDisenchantable(itemID)
                 and not IsInEquipmentSet(bag, slot) then
                 local ok, classID, ilvl = IsDisenchantableGear(itemID, link, quality)
                 if ok then
@@ -642,32 +876,89 @@ end
 local ScheduleNextMailStep
 local StepWindDownLoot
 
+local function IsMailStoppedForWindDown()
+    local hasBuff = SafeHasSalvagerBuff()
+    local rem = hasBuff and SafeGetSalvagerBuffRemaining() or nil
+    if hasBuff and rem ~= nil and rem <= MAIL_STOP_REMAINING_SEC then
+        return true, rem
+    end
+    return false, rem
+end
+
+local function ClearWindDownStatusNote()
+    if mailState.statusNote and type(mailState.statusNote) == "string" and mailState.statusNote:find("wind%-down", 1, false) then
+        mailState.statusNote = nil
+    end
+end
+
 local function CheckMailBuffState()
     local hasBuff = SafeHasSalvagerBuff()
     local rem = hasBuff and SafeGetSalvagerBuffRemaining() or nil
 
-    if hasBuff and rem ~= nil and rem > BUFF_CUTOFF_SEC then
+    -- Buff dropped or expired: reset wind-down pause flags cleanly
+    if not hasBuff then
+        local wasWindDownRunning = mailState.running and mailState.windDown
+        local wasWindDownStopped = mailState.windDownStopped
         mailState.windDownAlerted = false
-        if mailState.windDown then
-            mailState.windDown = false
-            if mailState.running and not mailState.timer and not mailState.waitingUpdate then
-                ScheduleNextMailStep(0.15)
+        mailState.windDownStopped = false
+        mailState.lastWindDownSec = nil
+        if wasWindDownStopped then
+            ClearWindDownStatusNote()
+        end
+        if wasWindDownRunning then
+            mailState.buffExpiredStopped = true
+            StopBulkMail("|cffff4444Buff expired — mail stopped|r", false)
+            print("|cffff4444[SalvagerTracker]|r Arcane Salvager buff expired — AH mail opener stopped.")
+            return true
+        end
+        if wasWindDownStopped and RefreshMailUI then
+            RefreshMailUI()
+        end
+        return false
+    end
+
+    -- Buff is active and refreshed above the 10s final stop cutoff
+    if rem ~= nil and rem > MAIL_STOP_REMAINING_SEC then
+        if mailState.windDownStopped then
+            mailState.windDownStopped = false
+            mailState.buffExpiredStopped = false
+            mailState.lastWindDownSec = nil
+            ClearWindDownStatusNote()
+            if RefreshMailUI then RefreshMailUI() end
+        end
+        if rem > BUFF_CUTOFF_SEC then
+            mailState.windDownAlerted = false
+            if mailState.windDown then
+                mailState.windDown = false
+                if mailState.running and not mailState.timer and not mailState.waitingUpdate then
+                    ScheduleNextMailStep(0.15)
+                end
             end
         end
+    end
+
+    -- Buff is active with <= 10s remaining: stop mail completely while keeping bag DE active
+    if rem ~= nil and rem <= MAIL_STOP_REMAINING_SEC then
+        local secLeft = math.max(0, math.ceil(rem))
+        local wasStopped = mailState.windDownStopped
+        mailState.windDownStopped = true
+        mailState.buffExpiredStopped = false
+        mailState.lastWindDownSec = secLeft
+        if mailState.running then
+            StopBulkMail(string.format("|cffff6600Mail stopped (wind-down: %ds left)|r", secLeft), false)
+            print(string.format("|cffffaa00[SalvagerTracker]|r %ds left on Arcane Salvager — AH mail opener stopped so remaining bag items can finish disenchanting.", secLeft))
+            return true
+        elseif not wasStopped and RefreshMailUI then
+            RefreshMailUI()
+        end
+        return false
     end
 
     if not mailState.running then
         return false
     end
 
-    if mailState.windDown and (not hasBuff or (rem ~= nil and rem <= 0)) then
-        mailState.buffExpiredStopped = true
-        StopBulkMail("|cffff4444Buff expired — mail stopped|r", false)
-        print("|cffff4444[SalvagerTracker]|r Arcane Salvager buff expired — AH mail opener stopped.")
-        return true
-    end
-
-    if not mailState.windDown and hasBuff and rem ~= nil and rem <= BUFF_CUTOFF_SEC then
+    if not mailState.windDown and rem ~= nil and rem <= BUFF_CUTOFF_SEC then
         mailState.windDown = true
         CancelMailTimer()
         mailState.waitingUpdate = false
@@ -691,9 +982,16 @@ StepWindDownLoot = function()
     end
     if CheckMailBuffState() then return end
 
+    local stopWindDown, rem = IsMailStoppedForWindDown()
+    if stopWindDown then
+        local secLeft = math.max(0, math.ceil(rem or 0))
+        mailState.windDownStopped = true
+        StopBulkMail(string.format("|cffff6600Mail stopped (wind-down: %ds left)|r", secLeft), false)
+        return
+    end
+
     local hasBuff = SafeHasSalvagerBuff()
-    local rem = hasBuff and SafeGetSalvagerBuffRemaining() or nil
-    if not hasBuff or rem == nil or rem <= 3 then
+    if not hasBuff or rem == nil then
         if RefreshMailUI then RefreshMailUI() end
         return
     end
@@ -753,6 +1051,10 @@ local function StepBulkMailLoot()
         return
     end
     if CheckMailBuffState() then return end
+    if IsMailStoppedForWindDown() then
+        StopBulkMail(nil, false)
+        return
+    end
     if mailState.windDown then
         StepWindDownLoot()
         return
@@ -793,6 +1095,10 @@ end
 ScheduleNextMailStep = function(delaySec)
     CancelMailTimer()
     if not mailState.running or mailState.windDown then return end
+    if IsMailStoppedForWindDown() then
+        CheckMailBuffState()
+        return
+    end
     if C_Timer and C_Timer.NewTimer then
         mailState.timer = C_Timer.NewTimer(delaySec or 0.35, StepBulkMailLoot)
     else
@@ -803,6 +1109,15 @@ end
 local function TakeOneBoughtMailItem()
     if not mailState.open or not (MailFrame and MailFrame:IsShown()) then
         print("|cffffaa00[SalvagerTracker]|r Open the Mailbox first.")
+        return
+    end
+    local stopWindDown, rem = IsMailStoppedForWindDown()
+    if stopWindDown then
+        local secLeft = math.max(0, math.ceil(rem or 0))
+        mailState.windDownStopped = true
+        mailState.statusNote = string.format("|cffff6600Mail stopped (wind-down: %ds left)|r", secLeft)
+        print(string.format("|cffffaa00[SalvagerTracker]|r %ds left on Arcane Salvager — mail stopped for wind-down until buff refreshes or expires.", secLeft))
+        if RefreshMailUI then RefreshMailUI() end
         return
     end
     EnsureDEDB()
@@ -988,6 +1303,9 @@ do
                     deState.preferredGuid = nil
                 end
                 print(string.format("|cffffaa00[SalvagerTracker]|r Added %s to Never DE list.", d.link or d.name or ("Item #" .. d.id)))
+                if ns.OnNoDisenchantChanged then
+                    pcall(ns.OnNoDisenchantChanged, d.id)
+                end
                 ScanDisenchantQueue()
                 UpdateSecureDEButton()
                 RefreshDEUI()
@@ -1127,7 +1445,7 @@ do
     mailHintFS:SetPoint("TOPLEFT", openMailBtn, "BOTTOMLEFT", 2, -6)
     mailHintFS:SetWidth(414)
     mailHintFS:SetJustifyH("LEFT")
-    mailHintFS:SetText("At 2:30 left switches to 1-at-a-time wind-down; stops on expiration.")
+    mailHintFS:SetText("At 2:30 left switches to 1-at-a-time wind-down; stops mail at 10s left.")
 
     -- Never DE List Modal Popup
     local nf = CreateFrame("Frame", "SalvagerTrackerDENeverFrame", UIParent, "BackdropTemplate")
@@ -1293,8 +1611,17 @@ do
             StopBulkMail("|cffffaa00Mail stopped|r", false)
             return
         end
+        local stopWindDown, rem = IsMailStoppedForWindDown()
+        if stopWindDown then
+            local secLeft = math.max(0, math.ceil(rem or 0))
+            mailState.windDownStopped = true
+            mailState.statusNote = string.format("|cffff6600Mail stopped (wind-down: %ds left)|r", secLeft)
+            RefreshMailUI()
+            return
+        end
         mailState.windDown = false
         mailState.windDownAlerted = false
+        mailState.windDownStopped = false
         mailState.buffExpiredStopped = false
         mailState.statusNote = nil
         mailState.inFlightUntil = 0
@@ -1320,7 +1647,7 @@ do
     keepPlus:SetScript("OnClick", function()
         EnsureDEDB()
         SalvagerTrackerDB.deKeepFreeSlots = math.min(20, (SalvagerTrackerDB.deKeepFreeSlots or 3) + 1)
-        if mailState.running and mailState.pausedFull then
+        if mailState.running and mailState.pausedFull and not IsMailStoppedForWindDown() then
             ScheduleNextMailStep(0.1)
         else
             RefreshMailUI()
@@ -1353,8 +1680,18 @@ do
         if SalvagerTrackerDB and SalvagerTrackerDB.deScrollToDE then
             UpdateScrollBinding()
         end
-        if mailState.running or mailState.windDownAlerted then
+        if mailState.open or mailState.running or mailState.windDownAlerted or mailState.windDownStopped then
             CheckMailBuffState()
+            if mailState.open and mailState.windDownStopped and ui.mailStatusText then
+                local _, remStop = IsMailStoppedForWindDown()
+                if remStop ~= nil then
+                    local secLeft = math.max(0, math.ceil(remStop))
+                    if secLeft ~= mailState.lastWindDownSec then
+                        mailState.lastWindDownSec = secLeft
+                        ui.mailStatusText:SetText(string.format("|cffff6600Mail stopped (wind-down: %ds left)|r", secLeft))
+                    end
+                end
+            end
         end
         -- Refresh Salvager buff countdown header cleanly
         local hasBuff = SafeHasSalvagerBuff()
@@ -1448,6 +1785,24 @@ RefreshMailUI = function()
         if ui.takeOneBtn then ui.takeOneBtn:Disable() end
         if ui.mailStatusText then
             ui.mailStatusText:SetText(mailState.buffExpiredStopped and "|cffff4444Buff expired — mail stopped|r" or "|cff888888Mailbox closed|r")
+        end
+        return
+    end
+
+    local stopWindDown, remStop = IsMailStoppedForWindDown()
+    if stopWindDown then
+        local secLeft = math.max(0, math.ceil(remStop or 0))
+        mailState.windDownStopped = true
+        mailState.lastWindDownSec = secLeft
+        if ui.openMailBtn then
+            ui.openMailBtn:Disable()
+            ui.openMailBtn:SetText("Open Bought Mail")
+        end
+        if ui.takeOneBtn then
+            ui.takeOneBtn:Disable()
+        end
+        if ui.mailStatusText then
+            ui.mailStatusText:SetText(string.format("|cffff6600Mail stopped (wind-down: %ds left)|r", secLeft))
         end
         return
     end
@@ -1575,13 +1930,15 @@ deEventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         ScanDisenchantQueue()
         RefreshDEUI()
         if mailState.open then
-            if event == "BAG_UPDATE_DELAYED" and mailState.running and mailState.windDown then
+            CheckMailBuffState()
+            if event == "BAG_UPDATE_DELAYED" and mailState.running and mailState.windDown and not IsMailStoppedForWindDown() then
                 if mailState.sawInboxUpdate or (GetTime() - (mailState.lastLootAt or 0)) >= 0.4 then
                     mailState.inFlightUntil = 0
                     CancelMailTimer()
                     StepWindDownLoot()
                 end
             elseif mailState.running and not mailState.windDown and mailState.pausedFull
+                and not IsMailStoppedForWindDown()
                 and CountFreeNormalSlots() > (SalvagerTrackerDB.deKeepFreeSlots or 3) then
                 mailState.pausedFull = false
                 ScheduleNextMailStep(0.15)
@@ -1591,7 +1948,7 @@ deEventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
 
     elseif event == "UNIT_AURA" then
         if arg1 == "player" then
-            if mailState.running or mailState.windDownAlerted then
+            if mailState.open or mailState.running or mailState.windDownAlerted or mailState.windDownStopped then
                 CheckMailBuffState()
             end
             if ui.frame and ui.frame:IsShown() then
@@ -1646,9 +2003,15 @@ deEventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         local c = deState.lastClick
         if type(msg) == "string" and not IsSecret(msg) and c and (GetTime() - (c.at or 0)) <= 3.0 then
             if SPELL_FAILED_CANT_BE_DISENCHANTED and msg == SPELL_FAILED_CANT_BE_DISENCHANTED and c.id then
+                EnsureDEDB()
                 deState.lastClick = nil
                 deState.noDE[c.id] = true
-                print(string.format("|cffffaa00[SalvagerTracker]|r Skipped un-disenchantable item: %s.", c.link or ("Item #" .. c.id)))
+                local learnedName = SafeGetItemNameAndIcon(c.id, c.link)
+                SalvagerTrackerDB.noDE[c.id] = (type(learnedName) == "string" and learnedName ~= "") and learnedName or true
+                print(string.format("|cffffaa00[SalvagerTracker]|r Skipped un-disenchantable item (blacklisted): %s.", c.link or ("Item #" .. c.id)))
+                if ns.OnNoDisenchantChanged then
+                    pcall(ns.OnNoDisenchantChanged, c.id)
+                end
                 ScanDisenchantQueue()
                 RefreshDEUI()
             end
@@ -1657,20 +2020,27 @@ deEventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
     elseif event == "MAIL_SHOW" then
         mailState.open = true
         mailState.buffExpiredStopped = false
+        mailState.windDownStopped = false
+        mailState.lastWindDownSec = nil
         mailState.statusNote = nil
+        CheckMailBuffState()
         RefreshMailUI()
 
     elseif event == "MAIL_CLOSED" then
         mailState.open = false
+        mailState.windDownStopped = false
+        mailState.lastWindDownSec = nil
         StopBulkMail(nil, false)
 
     elseif event == "MAIL_INBOX_UPDATE" then
         if mailState.open then
-            if mailState.running and mailState.windDown then
-                mailState.sawInboxUpdate = true
-            elseif mailState.running and mailState.waitingUpdate then
-                mailState.waitingUpdate = false
-                ScheduleNextMailStep(0.38)
+            if mailState.running and not CheckMailBuffState() and not IsMailStoppedForWindDown() then
+                if mailState.windDown then
+                    mailState.sawInboxUpdate = true
+                elseif mailState.waitingUpdate then
+                    mailState.waitingUpdate = false
+                    ScheduleNextMailStep(0.38)
+                end
             end
             RefreshMailUI()
         end

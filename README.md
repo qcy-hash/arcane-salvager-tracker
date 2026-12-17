@@ -23,7 +23,7 @@ Open the standalone disenchanting and mail panel via the **DE / Mail** button or
 - **Arcane Salvager Buff Lock:** Optionally locks the Disenchant button whenever the Arcane Salvager buff is missing so you never disenchant unbuffed by accident.
 - **Never DE List:** Right-click any queued item to permanently exclude it (manage or clear entries anytime via **Never List**).
 - **Smart AH Mail Opener:** Click **Open Bought Mail** at a mailbox to loot AH-won items while keeping a configurable number of bag slots free (default `3`). Automatically pauses when bags hit the free-slot limit and resumes as disenchanting frees up space.
-- **2:30 Wind-Down Mode:** When your Arcane Salvager buff drops to `2:30` remaining, bulk looting automatically alerts and switches to **1-at-a-time wind-down mode** (pulling a single item whenever your queue drops to 1 or fewer), stopping cleanly when the buff expires. Also includes a manual **Take 1** button.
+- **2:30 Wind-Down Mode:** When your Arcane Salvager buff drops to `2:30` remaining, bulk looting automatically alerts and switches to **1-at-a-time wind-down mode** (pulling a single item whenever your queue drops to 1 or fewer), then halts mail completely at `10s` remaining so items already in your bags can finish disenchanting. Also includes a manual **Take 1** button.
 
 ---
 
@@ -75,3 +75,4 @@ Install through the **CurseForge** app, or download and extract into your `Inter
 
 ```text
 Interface/AddOns/SalvagerTracker/SalvagerTracker.toc
+```

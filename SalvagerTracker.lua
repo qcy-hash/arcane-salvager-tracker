@@ -9,7 +9,7 @@ local function GetAddonVersion()
     elseif GetAddOnMetadata then
         ver = GetAddOnMetadata(ADDON_NAME, "Version")
     end
-    return (type(ver) == "string" and ver ~= "") and ver or "4.0"
+    return (type(ver) == "string" and ver ~= "") and ver or "4.1.1"
 end
 
 local ADDON_VERSION = GetAddonVersion()
@@ -963,7 +963,7 @@ deMailBtn:SetPoint("LEFT", tabHistoryBtn, "RIGHT", 6, 0)
 deMailBtn:SetText("DE / Mail")
 
 local scanMatsBtn = CreateFrame("Button", "SalvagerTrackerScanMatsButton", frame, "UIPanelButtonTemplate")
-scanMatsBtn:SetSize(122, 24)
+scanMatsBtn:SetSize(106, 24)
 scanMatsBtn:SetPoint("TOPRIGHT", -16, -40)
 scanMatsBtn:SetText("Open AH")
 scanMatsBtn:Disable()
@@ -2892,6 +2892,64 @@ do
         end
     end
 
+    local STALE_PRICE_SECONDS = 3600
+
+    local function AreMatPricesStale()
+        local lastTs = (type(SalvagerTrackerDB) == "table" and type(SalvagerTrackerDB.ahMatPrices) == "table")
+            and tonumber(SalvagerTrackerDB.ahMatPrices.lastScan) or 0
+        if not lastTs or lastTs <= 0 then
+            return true
+        end
+        return (time() - lastTs) > STALE_PRICE_SECONDS
+    end
+    ns.AreMatPricesStale = AreMatPricesStale
+
+    local function EnsureScanButtonGlow(btn)
+        if not btn or btn._stGlow then
+            return btn and btn._stGlow or nil
+        end
+        local tex = btn:CreateTexture(nil, "OVERLAY", nil, 7)
+        tex:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
+        tex:SetTexCoord(0.16, 0.84, 0.22, 0.78)
+        tex:SetBlendMode("ADD")
+        tex:SetVertexColor(1, 0.82, 0.15, 1)
+        tex:SetAlpha(1)
+        tex:SetPoint("TOPLEFT", btn, "TOPLEFT", -10, 5)
+        tex:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 10, -5)
+        tex:Hide()
+
+        local ag = tex:CreateAnimationGroup()
+        ag:SetLooping("BOUNCE")
+        local alphaAnim = ag:CreateAnimation("Alpha")
+        alphaAnim:SetFromAlpha(0.25)
+        alphaAnim:SetToAlpha(0.90)
+        alphaAnim:SetDuration(0.9)
+        alphaAnim:SetSmoothing("IN_OUT")
+
+        btn._stGlow = { tex = tex, ag = ag }
+        return btn._stGlow
+    end
+
+    local function UpdateScanButtonGlow(btn)
+        local glow = EnsureScanButtonGlow(btn)
+        if not glow then
+            return
+        end
+        local shouldGlow = AreMatPricesStale() and not matScan.scanning
+        if shouldGlow then
+            glow.tex:Show()
+            if not glow.ag:IsPlaying() then
+                glow.ag:Play()
+            end
+        else
+            if glow.ag:IsPlaying() then
+                glow.ag:Stop()
+            end
+            glow.tex:Hide()
+        end
+    end
+    ns.UpdateScanButtonGlow = UpdateScanButtonGlow
+
     local function UpdateMatScanUI()
         local ahOpen = IsAHOpen()
         if scanMatsBtn then
@@ -2900,11 +2958,12 @@ do
                 scanMatsBtn:SetText("Open AH")
             elseif matScan.scanning then
                 scanMatsBtn:Enable()
-                scanMatsBtn:SetText(string.format("Scanning mats %d/%d...", matScan.done, matScan.total))
+                scanMatsBtn:SetText(string.format("|cffffd700Scan %d/%d|r", matScan.done, matScan.total))
             else
                 scanMatsBtn:Enable()
                 scanMatsBtn:SetText("Scan Mats")
             end
+            UpdateScanButtonGlow(scanMatsBtn)
         end
         if matScanAgeText then
             local lastTs = (type(SalvagerTrackerDB) == "table" and type(SalvagerTrackerDB.ahMatPrices) == "table")
@@ -3312,6 +3371,146 @@ do
     ns.IsMatScanRunning = matScan.IsRunning
     ns.GetMatScanProgress = matScan.GetProgress
 
+    local function ToggleMainWindow()
+        if frame:IsShown() then
+            frame:Hide()
+        else
+            UpdateSniperUI(false)
+            UpdateSessionUI()
+            UpdateHistoryUI()
+            frame:Show()
+        end
+    end
+    ns.ToggleMainWindow = ToggleMainWindow
+
+    local ahLaunchBtn = nil
+    local function GetSavedAHBtnPosition()
+        EnsureDB()
+        local x = SalvagerTrackerDB and SalvagerTrackerDB.ahBtnX
+        local y = SalvagerTrackerDB and SalvagerTrackerDB.ahBtnY
+        if type(x) ~= "number" or x ~= x or x == math.huge or x == -math.huge
+            or type(y) ~= "number" or y ~= y or y == math.huge or y == -math.huge then
+            return 8, 4
+        end
+        return x, y
+    end
+
+    local function EnsureAHLaunchButton()
+        if not AuctionHouseFrame then return nil end
+        if not ahLaunchBtn then
+            local btn = CreateFrame("Button", "SalvagerTrackerAHButton", AuctionHouseFrame, BackdropTemplateMixin and "BackdropTemplate" or nil)
+            btn:SetSize(140, 24)
+            if btn.SetBackdrop then
+                btn:SetBackdrop({
+                    bgFile = "Interface\\Buttons\\WHITE8x8",
+                    edgeFile = "Interface\\Buttons\\WHITE8x8",
+                    tile = false, edgeSize = 1,
+                    insets = { left = 1, right = 1, top = 1, bottom = 1 },
+                })
+                btn:SetBackdropColor(0.08, 0.14, 0.17, 0.94)
+                btn:SetBackdropBorderColor(0.18, 0.62, 0.66, 0.85)
+            end
+
+            local lbl = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            lbl:SetPoint("CENTER")
+            lbl:SetText("Salvager Tracker")
+
+            btn:SetMovable(true)
+            btn:SetClampedToScreen(true)
+            btn:RegisterForDrag("LeftButton")
+            btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+
+            btn:SetScript("OnDragStart", function(self)
+                self.isDragging = true
+                self:StartMoving()
+            end)
+
+            btn:SetScript("OnDragStop", function(self)
+                self:StopMovingOrSizing()
+                self.isDragging = false
+                self.suppressClick = true
+                if C_Timer and C_Timer.After then
+                    C_Timer.After(0.05, function()
+                        self.suppressClick = false
+                    end)
+                else
+                    self.suppressClick = false
+                end
+                local bLeft, bBottom = self:GetLeft(), self:GetBottom()
+                local ahLeft = AuctionHouseFrame and AuctionHouseFrame:GetLeft()
+                local ahTop = AuctionHouseFrame and AuctionHouseFrame:GetTop()
+                if bLeft and bBottom and ahLeft and ahTop then
+                    local x = bLeft - ahLeft
+                    local y = bBottom - ahTop
+                    EnsureDB()
+                    SalvagerTrackerDB.ahBtnX = x
+                    SalvagerTrackerDB.ahBtnY = y
+                    self:ClearAllPoints()
+                    self:SetPoint("BOTTOMLEFT", AuctionHouseFrame, "TOPLEFT", x, y)
+                end
+            end)
+
+            btn:SetScript("OnHide", function(self)
+                if self.isDragging then
+                    self:StopMovingOrSizing()
+                    self.isDragging = false
+                end
+            end)
+
+            btn:SetScript("OnEnter", function(self)
+                if self.SetBackdropColor then
+                    self:SetBackdropColor(0.12, 0.21, 0.25, 0.98)
+                    self:SetBackdropBorderColor(0.28, 0.80, 0.84, 1.0)
+                end
+                GameTooltip:SetOwner(self, "ANCHOR_TOP")
+                GameTooltip:SetText("Salvager Tracker", 1, 1, 1)
+                GameTooltip:AddLine("Left-Click: Toggle Tracker", 0.9, 0.9, 0.9)
+                if type(ns.onAHButtonRightClick) ~= "function" and ns.StartMatScan then
+                    GameTooltip:AddLine("Right-Click: Scan Mat Prices", 0.25, 0.9, 0.9)
+                end
+                GameTooltip:AddLine("Drag: Move button", 0.65, 0.65, 0.65)
+                GameTooltip:Show()
+            end)
+
+            btn:SetScript("OnLeave", function(self)
+                if self.SetBackdropColor then
+                    self:SetBackdropColor(0.08, 0.14, 0.17, 0.94)
+                    self:SetBackdropBorderColor(0.18, 0.62, 0.66, 0.85)
+                end
+                GameTooltip:Hide()
+            end)
+
+            btn:SetScript("OnClick", function(self, button)
+                if self.isDragging or self.suppressClick then return end
+                if button == "RightButton" then
+                    if type(ns.onAHButtonRightClick) == "function" then
+                        ns.onAHButtonRightClick()
+                    elseif ns.StartMatScan then
+                        if ns.IsMatScanRunning and ns.IsMatScanRunning() then
+                            if ns.StopMatScan then ns.StopMatScan() end
+                        else
+                            ns.StartMatScan()
+                        end
+                    end
+                    return
+                end
+                ToggleMainWindow()
+            end)
+
+            ahLaunchBtn = btn
+        end
+
+        ahLaunchBtn:SetFrameLevel((AuctionHouseFrame:GetFrameLevel() or 1) + 10)
+        local x, y = GetSavedAHBtnPosition()
+        ahLaunchBtn:ClearAllPoints()
+        ahLaunchBtn:SetPoint("BOTTOMLEFT", AuctionHouseFrame, "TOPLEFT", x, y)
+        return ahLaunchBtn
+    end
+
+    if AuctionHouseFrame then
+        EnsureAHLaunchButton()
+    end
+
     scanMatsBtn:SetScript("OnClick", function()
         if matScan.scanning then
             matScan.Stop()
@@ -3332,6 +3531,25 @@ do
         GameTooltip:Hide()
     end)
 
+    if frame and frame.HookScript then
+        frame:HookScript("OnShow", function()
+            UpdateMatScanUI()
+        end)
+    end
+    if sniperPanel then
+        local ageCheckAccum = 0
+        sniperPanel:SetScript("OnUpdate", function(_, elapsed)
+            ageCheckAccum = ageCheckAccum + (elapsed or 0)
+            if ageCheckAccum < 30 then
+                return
+            end
+            ageCheckAccum = 0
+            if frame and frame:IsShown() and sniperPanel:IsShown() and not matScan.scanning then
+                UpdateMatScanUI()
+            end
+        end)
+    end
+
     local matEventFrame = CreateFrame("Frame")
     for _, ev in ipairs({
         "PLAYER_LOGIN",
@@ -3351,8 +3569,12 @@ do
         if event == "PLAYER_LOGIN" then
             EnsureDB()
             UpdateMatScanUI()
+            if AuctionHouseFrame then
+                EnsureAHLaunchButton()
+            end
         elseif event == "AUCTION_HOUSE_SHOW" then
             matScan.ahOpen = true
+            EnsureAHLaunchButton()
             UpdateMatScanUI()
         elseif event == "AUCTION_HOUSE_CLOSED" then
             matScan.ahOpen = false
@@ -4078,7 +4300,9 @@ SlashCmdList["SALVAGERTRACKER"] = function(msg)
         return
     end
 
-    if frame:IsShown() then
+    if ns.ToggleMainWindow then
+        ns.ToggleMainWindow()
+    elseif frame:IsShown() then
         frame:Hide()
     else
         UpdateSniperUI(false)
