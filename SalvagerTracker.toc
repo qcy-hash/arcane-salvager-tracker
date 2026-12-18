@@ -2,7 +2,7 @@
 ## Title: Salvager Tracker
 ## Notes: Arcane Salvager Market Prices & AH Mail Batch Profit Tracker
 ## Author: Hald Rock
-## Version: 4.1.1
+## Version: 4.2.1
 ## SavedVariables: SalvagerTrackerDB
 ## OptionalDeps: Auctionator, TradeSkillMaster
 

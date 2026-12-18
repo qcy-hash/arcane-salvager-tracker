@@ -38,7 +38,7 @@ Open the standalone disenchanting and mail panel via the **DE / Mail** button or
 
 ## Quality of Life Popups
 
-- **Move DE Mats to Bank:** Pops up when you open your bank if you have enchanting mats in your bags or Reagent Bag, letting you deposit them in one click.
+- **DE Mats & Bank Transfer:** Pops up when you open your bank to deposit DE mats from your bags/Reagent Bag (skipping sell-flagged mats) and withdraw `BANK SELL REMINDER` materials from your bank with per-item checkboxes and bag-space safety checks.
 - **Combine Lesser Essences:** Lets you quickly convert stacks of 3 Lesser Essences into Greater Essences after a session.
 
 ---

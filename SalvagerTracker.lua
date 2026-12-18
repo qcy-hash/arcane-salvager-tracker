@@ -9,7 +9,7 @@ local function GetAddonVersion()
     elseif GetAddOnMetadata then
         ver = GetAddOnMetadata(ADDON_NAME, "Version")
     end
-    return (type(ver) == "string" and ver ~= "") and ver or "4.1.1"
+    return (type(ver) == "string" and ver ~= "") and ver or "4.2.1"
 end
 
 local ADDON_VERSION = GetAddonVersion()
@@ -269,6 +269,42 @@ local function SafeGetBagItemLink(bag, slot)
     return (ok and type(link) == "string") and link or nil
 end
 
+local function SafeGetBagItemInfo(bag, slot)
+    local ok, id, count, locked, link = pcall(function()
+        if C_Container and C_Container.GetContainerItemInfo then
+            local info = C_Container.GetContainerItemInfo(bag, slot)
+            if type(info) == "table" then
+                local itemID = info.itemID or (type(info.hyperlink) == "string" and tonumber(info.hyperlink:match("item:(%d+)")))
+                return itemID, info.stackCount or 1, info.isLocked and true or false, info.hyperlink
+            end
+        elseif GetContainerItemInfo then
+            local _, itemCount, isLocked, _, _, _, itemLink, _, _, itemID = GetContainerItemInfo(bag, slot)
+            if itemLink or itemID then
+                local parsedID = itemID or (type(itemLink) == "string" and tonumber(itemLink:match("item:(%d+)")))
+                return parsedID, itemCount or 1, isLocked and true or false, itemLink
+            end
+        end
+        return nil, 0, false, nil
+    end)
+    if not ok then
+        return nil, 0, false, nil
+    end
+    return id, count or 0, locked and true or false, link
+end
+
+local function SafeGetBagNumFreeSlots(bag)
+    local ok, free, family = pcall(function()
+        if C_Container and C_Container.GetContainerNumFreeSlots then
+            return C_Container.GetContainerNumFreeSlots(bag)
+        elseif GetContainerNumFreeSlots then
+            return GetContainerNumFreeSlots(bag)
+        end
+        return 0, 0
+    end)
+    if not ok then return 0, 0 end
+    return (type(free) == "number") and free or 0, (type(family) == "number") and family or 0
+end
+
 local function SafeUseContainerItem(bag, slot)
     pcall(function()
         if C_Container and C_Container.UseContainerItem then
@@ -279,7 +315,9 @@ local function SafeUseContainerItem(bag, slot)
     end)
 end
 
-local function GetBagDEMaterials()
+local GetMaterialSellStatus
+
+local function GetBagDEMaterials(skipSellFlagged, excludedIDs)
     local list = {}
     local maxBag = (Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag) or NUM_TOTAL_EQUIPPED_BAG_SLOTS or 5
     for bag = 0, maxBag do
@@ -289,12 +327,18 @@ local function GetBagDEMaterials()
             if link then
                 local itemID = tonumber(link:match("item:(%d+)"))
                 if itemID and MAT_NAMES[itemID] and not LESSER_TO_GREATER[itemID] then
-                    table.insert(list, {
-                        bag = bag,
-                        slot = slot,
-                        itemID = itemID,
-                        name = MAT_NAMES[itemID],
-                    })
+                    local skip = (type(excludedIDs) == "table" and excludedIDs[itemID]) and true or false
+                    if not skip and skipSellFlagged and GetMaterialSellStatus and GetMaterialSellStatus(itemID) then
+                        skip = true
+                    end
+                    if not skip then
+                        table.insert(list, {
+                            bag = bag,
+                            slot = slot,
+                            itemID = itemID,
+                            name = MAT_NAMES[itemID],
+                        })
+                    end
                 end
             end
         end
@@ -539,6 +583,21 @@ local function GetMaterialBaseline(itemID)
     end
 
     return 0, "None"
+end
+
+-- Shared BANK SELL REMINDER rule: live AH price is strictly above baseline
+GetMaterialSellStatus = function(itemID)
+    if not itemID then return false, 0, 0, 0, "None" end
+    local p = GetMaterialPrice(itemID)
+    if not p or p <= 0 then
+        return false, 0, 0, 0, "None"
+    end
+    local baseline, baselineSrc = GetMaterialBaseline(itemID)
+    if not baseline or baseline <= 0 or p <= baseline then
+        return false, 0, p, baseline or 0, baselineSrc or "None"
+    end
+    local abovePct = math.floor((((p / baseline) * 100) - 100) + 0.5)
+    return true, abovePct, p, baseline, baselineSrc
 end
 
 local function GetSalvagerCraftCost()
@@ -1025,6 +1084,40 @@ for i, m in ipairs(PRICE_DISPLAY_LIST) do
     nameBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:SetText(m.color .. m.name .. "|r", 1, 1, 1)
+
+        local prevSrc = activeBaselineSource
+        local baseline, baselineSrc = GetMaterialBaseline(m.id)
+        local srcText
+        if baselineSrc == "TSM" then
+            srcText = activeBaselineSource
+        elseif baselineSrc == "Avg" then
+            srcText = "Rolling Avg"
+        elseif baselineSrc == "Custom" then
+            srcText = "Custom"
+        end
+        activeBaselineSource = prevSrc
+
+        if type(baseline) == "number" and baseline > 0 and baseline == baseline and baseline ~= math.huge then
+            local srcSuffix = srcText and ("  |cff888888(" .. srcText .. ")|r") or ""
+            GameTooltip:AddLine("|cff55ccffBaseline:|r |cffffffff" .. FormatSilver(baseline) .. "|r" .. srcSuffix, 1, 1, 1)
+
+            local currentPrice = GetMaterialPrice(m.id)
+            if type(currentPrice) == "number" and currentPrice > 0 then
+                local deltaPct = ((currentPrice - baseline) / baseline) * 100
+                local pctStr
+                if deltaPct > 0.05 then
+                    pctStr = string.format("|cff00ff00+%.1f%%|r", deltaPct)
+                elseif deltaPct < -0.05 then
+                    pctStr = string.format("|cffff6666%.1f%%|r", deltaPct)
+                else
+                    pctStr = "|cffaaaaaa0.0%|r"
+                end
+                GameTooltip:AddLine("vs. Baseline: " .. pctStr, 0.85, 0.85, 0.85)
+            end
+        else
+            GameTooltip:AddLine("Baseline: N/A", 0.6, 0.6, 0.6)
+        end
+
         GameTooltip:AddLine("Click to view price history", 0.8, 0.8, 0.8)
         GameTooltip:Show()
     end)
@@ -2043,12 +2136,12 @@ OpenPriceGraph = function(itemID, matName, matColor)
 end
 
 ------------------------------------------------------------
--- 3E. Move DE Materials to Bank Popup
+-- 3E. DE Mats & Bank Transfer Popup (Deposit + Sell-Mat Withdraw)
 ------------------------------------------------------------
-local bankMoveUI = {}
+local bankMoveUI = { rows = {} }
 do
     local bmFrame = CreateFrame("Frame", "SalvagerTrackerBankMoveFrame", UIParent, "BackdropTemplate")
-    bmFrame:SetSize(300, 130)
+    bmFrame:SetSize(344, 150)
     bmFrame:SetPoint("TOP", 0, -140)
     bmFrame:SetFrameStrata("DIALOG")
     bmFrame:SetBackdrop({
@@ -2068,54 +2161,614 @@ do
     end
     bankMoveUI.frame = bmFrame
 
+    local bmState = {
+        transferRunning = false,
+        dismissedThisVisit = false,
+        suppressedDeposit = false,
+        withdrawnIDs = {},
+        selected = {},
+        depositList = {},
+        sellGroups = {},
+    }
+    bankMoveUI.state = bmState
+
     local bmClose = CreateFrame("Button", nil, bmFrame, "UIPanelCloseButton")
     bmClose:SetPoint("TOPRIGHT", -4, -4)
+    bmClose:SetScript("OnClick", function()
+        bmState.dismissedThisVisit = true
+        bmState.suppressedDeposit = true
+        bmFrame:Hide()
+    end)
 
     local bmTitle = bmFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     bmTitle:SetPoint("TOP", 0, -14)
-    bmTitle:SetText("Move DE Mats to Bank")
+    bmTitle:SetText("DE Mats & Bank Transfer")
 
     local bmSummary = bmFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     bmSummary:SetPoint("TOPLEFT", 16, -38)
-    bmSummary:SetWidth(268)
-    bmSummary:SetJustifyH("CENTER")
+    bmSummary:SetWidth(312)
+    bmSummary:SetJustifyH("LEFT")
     bankMoveUI.summaryText = bmSummary
 
     local moveBtn = CreateFrame("Button", nil, bmFrame, "UIPanelButtonTemplate")
-    moveBtn:SetSize(120, 24)
-    moveBtn:SetPoint("BOTTOMLEFT", 22, 14)
+    moveBtn:SetSize(136, 24)
     moveBtn:SetText("Move to Bank")
+    moveBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
+        GameTooltip:SetText("Move to Bank", 1, 1, 1)
+        GameTooltip:AddLine("Deposits DE mats to bank (skips mats flagged to sell).", 1, 0.82, 0, true)
+        GameTooltip:Show()
+    end)
+    moveBtn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
     bankMoveUI.moveBtn = moveBtn
 
+    local divider = bmFrame:CreateTexture(nil, "ARTWORK")
+    divider:SetColorTexture(0.5, 0.5, 0.5, 0.35)
+    divider:SetSize(312, 1)
+    divider:Hide()
+
+    local withdrawHeader = bmFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    withdrawHeader:SetWidth(312)
+    withdrawHeader:SetJustifyH("LEFT")
+    withdrawHeader:SetText("|cff00ff00Ready to sell in bank:|r")
+    withdrawHeader:Hide()
+
+    local withdrawBtn = CreateFrame("Button", nil, bmFrame, "UIPanelButtonTemplate")
+    withdrawBtn:SetSize(164, 24)
+    withdrawBtn:SetPoint("BOTTOMLEFT", 16, 14)
+    withdrawBtn:SetText("Take Sell Mats")
+    withdrawBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
+        GameTooltip:SetText("Take Selected Sell Mats", 1, 1, 1)
+        GameTooltip:AddLine("Withdraws checked BANK SELL REMINDER stacks from your bank using paced container moves (stops if bags fill).", 1, 0.82, 0, true)
+        GameTooltip:Show()
+    end)
+    withdrawBtn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+    withdrawBtn:Hide()
+    bankMoveUI.withdrawBtn = withdrawBtn
+
     local dismissBtn = CreateFrame("Button", nil, bmFrame, "UIPanelButtonTemplate")
-    dismissBtn:SetSize(100, 24)
-    dismissBtn:SetPoint("BOTTOMRIGHT", -22, 14)
+    dismissBtn:SetSize(96, 24)
+    dismissBtn:SetPoint("BOTTOMRIGHT", -16, 14)
     dismissBtn:SetText("Dismiss")
     dismissBtn:SetScript("OnClick", function()
+        bmState.dismissedThisVisit = true
+        bmState.suppressedDeposit = true
         bmFrame:Hide()
     end)
     bankMoveUI.dismissBtn = dismissBtn
-end
 
-local function ShowBankMovePopup(list)
-    local seen, names = {}, {}
-    for _, entry in ipairs(list) do
-        if entry.name and not seen[entry.name] then
-            seen[entry.name] = true
-            table.insert(names, entry.name)
+    local function UpdateWithdrawActionButton()
+        if not (#bmState.sellGroups > 0) then
+            withdrawBtn:Hide()
+            return
         end
-    end
-    local detail = ""
-    if #names > 0 then
-        if #names <= 3 then
-            detail = "\n|cffaaaaaa(" .. table.concat(names, ", ") .. ")|r"
+        withdrawBtn:Show()
+        local selGroups, selStacks = 0, 0
+        for _, grp in ipairs(bmState.sellGroups) do
+            if bmState.selected[grp.id] then
+                selGroups = selGroups + 1
+                selStacks = selStacks + #grp.stacks
+            end
+        end
+        if bmState.transferRunning then
+            withdrawBtn:Disable()
+            withdrawBtn:SetText("Moving...")
+        elseif selStacks > 0 then
+            withdrawBtn:Enable()
+            withdrawBtn:SetText(string.format("Take Sell Mats (%d)", selGroups))
         else
-            detail = string.format("\n|cffaaaaaa(%s, %s, +%d more)|r", names[1], names[2], #names - 2)
+            withdrawBtn:Disable()
+            withdrawBtn:SetText("Take Sell Mats (0)")
         end
     end
-    bankMoveUI.summaryText:SetText(string.format("Found |cffffffff%d|r stack(s) of DE materials in your bags.%s", #list, detail))
-    bankMoveUI.moveBtn:Enable()
-    bankMoveUI.frame:Show()
+
+    for i = 1, #PRICE_DISPLAY_LIST do
+        local row = CreateFrame("Frame", nil, bmFrame)
+        row:SetSize(312, 20)
+
+        local chk = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
+        chk:SetSize(20, 20)
+        chk:SetPoint("LEFT", 0, 0)
+        chk:SetChecked(true)
+
+        local lbl = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        lbl:SetPoint("LEFT", chk, "RIGHT", 4, 0)
+        lbl:SetSize(286, 18)
+        lbl:SetJustifyH("LEFT")
+        if lbl.SetWordWrap then lbl:SetWordWrap(false) end
+
+        chk:SetScript("OnClick", function(self)
+            if row.itemID then
+                bmState.selected[row.itemID] = self:GetChecked() and true or false
+            end
+            UpdateWithdrawActionButton()
+        end)
+
+        row.chk = chk
+        row.lbl = lbl
+        row:Hide()
+        bankMoveUI.rows[i] = row
+    end
+
+    local function GetBankContainerIndices()
+        local indices = {}
+        local mainBank = (Enum and Enum.BagIndex and Enum.BagIndex.Bank) or BANK_CONTAINER or -1
+        table.insert(indices, mainBank)
+
+        local reagentBank = (Enum and Enum.BagIndex and Enum.BagIndex.Reagentbank) or REAGENTBANK_CONTAINER or -3
+        if reagentBank and SafeGetBagNumSlots(reagentBank) > 0 then
+            table.insert(indices, reagentBank)
+        end
+
+        local firstBankBag = (Enum and Enum.BagIndex and Enum.BagIndex.BankBag_1)
+            or ((NUM_TOTAL_EQUIPPED_BAG_SLOTS or NUM_BAG_SLOTS or 4) + 1)
+        local numBankBags = NUM_BANKBAGSLOTS or 7
+        for bag = firstBankBag, firstBankBag + numBankBags - 1 do
+            table.insert(indices, bag)
+        end
+        return indices
+    end
+
+    local function GetBankSellMaterials()
+        local byID = {}
+        local ordered = {}
+        for _, m in ipairs(PRICE_DISPLAY_LIST) do
+            local isSell, abovePct = GetMaterialSellStatus(m.id)
+            if isSell then
+                local grp = {
+                    id = m.id,
+                    name = m.name,
+                    color = m.color or "|cffffffff",
+                    abovePct = abovePct or 0,
+                    totalCount = 0,
+                    stacks = {},
+                }
+                byID[m.id] = grp
+                table.insert(ordered, grp)
+            end
+        end
+        if #ordered == 0 then
+            return {}
+        end
+
+        for _, bag in ipairs(GetBankContainerIndices()) do
+            local numSlots = SafeGetBagNumSlots(bag)
+            for slot = 1, numSlots do
+                local itemID, count, locked = SafeGetBagItemInfo(bag, slot)
+                if itemID and byID[itemID] and (count or 0) > 0 then
+                    local grp = byID[itemID]
+                    grp.totalCount = grp.totalCount + count
+                    table.insert(grp.stacks, {
+                        bag = bag,
+                        slot = slot,
+                        count = count,
+                        itemID = itemID,
+                        name = grp.name,
+                        locked = locked,
+                    })
+                end
+            end
+        end
+
+        local active = {}
+        for _, grp in ipairs(ordered) do
+            if #grp.stacks > 0 then
+                table.insert(active, grp)
+            end
+        end
+        return active
+    end
+
+    local function HasPlayerBagSpaceForItem(itemID, neededCount)
+        local maxBag = (Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag) or NUM_TOTAL_EQUIPPED_BAG_SLOTS or 5
+        local itemFamily = 0
+        if GetItemFamily then
+            local okFam, fam = pcall(GetItemFamily, itemID)
+            if okFam and type(fam) == "number" then itemFamily = fam end
+        end
+        local isReagent = false
+        local okR, rFlag = pcall(function() return select(17, SafeGetItemInfo(itemID)) end)
+        if okR and rFlag then isReagent = true end
+
+        local maxStack = 20
+        local okS, sCount = pcall(function() return select(8, SafeGetItemInfo(itemID)) end)
+        if okS and type(sCount) == "number" and sCount > 0 then
+            maxStack = sCount
+        end
+
+        local partialRoom = 0
+        for bag = 0, maxBag do
+            local free, bagFamily = SafeGetBagNumFreeSlots(bag)
+            if free > 0 then
+                if bag == 0 then
+                    return true
+                elseif Enum and Enum.BagIndex and bag == Enum.BagIndex.ReagentBag then
+                    if isReagent then return true end
+                elseif bagFamily == 0 then
+                    return true
+                elseif itemFamily ~= 0 and bit and bit.band and bit.band(bagFamily, itemFamily) ~= 0 then
+                    return true
+                end
+            end
+
+            local numSlots = SafeGetBagNumSlots(bag)
+            for slot = 1, numSlots do
+                local sID, sQty = SafeGetBagItemInfo(bag, slot)
+                if sID == itemID and (sQty or 0) < maxStack then
+                    partialRoom = partialRoom + (maxStack - sQty)
+                    if partialRoom >= (neededCount or 1) then
+                        return true
+                    end
+                end
+            end
+        end
+        return false
+    end
+
+    local function SetTransferControlsEnabled(enabled)
+        if enabled then
+            if #bmState.depositList > 0 then moveBtn:Enable() else moveBtn:Disable() end
+            for _, row in ipairs(bankMoveUI.rows) do
+                if row:IsShown() then row.chk:Enable() end
+            end
+            UpdateWithdrawActionButton()
+        else
+            moveBtn:Disable()
+            withdrawBtn:Disable()
+            for _, row in ipairs(bankMoveUI.rows) do
+                row.chk:Disable()
+            end
+        end
+    end
+
+    local function BankStillOpen()
+        return isBankOpen or (BankFrame and BankFrame:IsShown())
+    end
+
+    local function RefreshBankMovePopup(allowShow)
+        if not BankStillOpen() then
+            bmFrame:Hide()
+            return
+        end
+        if allowShow and bmState.dismissedThisVisit then
+            bmFrame:Hide()
+            return
+        end
+
+        local bagMats = bmState.suppressedDeposit and {} or GetBagDEMaterials(true, bmState.withdrawnIDs)
+        local sellGroups = GetBankSellMaterials()
+        bmState.depositList = bagMats
+        bmState.sellGroups = sellGroups
+
+        if #bagMats == 0 and #sellGroups == 0 then
+            bmFrame:Hide()
+            return
+        end
+        if not allowShow and not bmFrame:IsShown() then
+            return
+        end
+
+        for _, grp in ipairs(sellGroups) do
+            if bmState.selected[grp.id] == nil then
+                bmState.selected[grp.id] = true
+            end
+        end
+
+        local hasDeposit = (#bagMats > 0)
+        local hasWithdraw = (#sellGroups > 0)
+        local y = -38
+
+        if hasDeposit then
+            local seen, names = {}, {}
+            for _, entry in ipairs(bagMats) do
+                if entry.name and not seen[entry.name] then
+                    seen[entry.name] = true
+                    table.insert(names, entry.name)
+                end
+            end
+            local detail = ""
+            if #names > 0 then
+                if #names <= 3 then
+                    detail = " |cffaaaaaa(" .. table.concat(names, ", ") .. ")|r"
+                else
+                    detail = string.format(" |cffaaaaaa(%s, %s, +%d more)|r", names[1], names[2], #names - 2)
+                end
+            end
+            bmSummary:ClearAllPoints()
+            bmSummary:SetPoint("TOPLEFT", 16, y)
+            bmSummary:SetText(string.format("To deposit: |cffffffff%d|r stack(s)%s", #bagMats, detail))
+            bmSummary:Show()
+            local textH = math.max(14, math.ceil(bmSummary:GetStringHeight() or 14))
+            y = y - textH - 8
+
+            moveBtn:ClearAllPoints()
+            if hasWithdraw then
+                moveBtn:SetPoint("TOPLEFT", 16, y)
+                y = y - 24 - 10
+
+                divider:ClearAllPoints()
+                divider:SetPoint("TOPLEFT", 16, y)
+                divider:Show()
+                y = y - 10
+            else
+                moveBtn:SetPoint("BOTTOMLEFT", 16, 14)
+                divider:Hide()
+            end
+            moveBtn:Show()
+        else
+            bmSummary:Hide()
+            moveBtn:Hide()
+            divider:Hide()
+        end
+
+        if hasWithdraw then
+            withdrawHeader:ClearAllPoints()
+            withdrawHeader:SetPoint("TOPLEFT", 16, y)
+            withdrawHeader:Show()
+            y = y - 20
+
+            for idx, row in ipairs(bankMoveUI.rows) do
+                local grp = sellGroups[idx]
+                if grp then
+                    row.itemID = grp.id
+                    row:ClearAllPoints()
+                    row:SetPoint("TOPLEFT", 16, y)
+                    row.chk:SetChecked(bmState.selected[grp.id] and true or false)
+                    row.lbl:SetText(string.format("%s%dx %s|r |cff00ff00(+%d%%)|r", grp.color, grp.totalCount, grp.name, grp.abovePct))
+                    row:Show()
+                    y = y - 22
+                else
+                    row.itemID = nil
+                    row:Hide()
+                end
+            end
+        else
+            withdrawHeader:Hide()
+            for _, row in ipairs(bankMoveUI.rows) do
+                row.itemID = nil
+                row:Hide()
+            end
+        end
+
+        local totalHeight = math.max(114, math.abs(y) + 46)
+        bmFrame:SetSize(344, totalHeight)
+        SetTransferControlsEnabled(not bmState.transferRunning)
+        bmFrame:Show()
+    end
+
+    function bankMoveUI.OnBankOpened()
+        bmState.transferRunning = false
+        bmState.dismissedThisVisit = false
+        bmState.suppressedDeposit = false
+        wipe(bmState.withdrawnIDs)
+        wipe(bmState.selected)
+        RefreshBankMovePopup(true)
+    end
+
+    function bankMoveUI.OnBankClosed()
+        bmState.transferRunning = false
+        bmState.dismissedThisVisit = false
+        bmState.suppressedDeposit = false
+        wipe(bmState.withdrawnIDs)
+        wipe(bmState.selected)
+        SetTransferControlsEnabled(true)
+        bmFrame:Hide()
+    end
+
+    moveBtn:SetScript("OnClick", function()
+        if bmState.transferRunning then return end
+        local list = GetBagDEMaterials(true, bmState.withdrawnIDs)
+        if #list == 0 then
+            RefreshBankMovePopup(false)
+            return
+        end
+        bmState.transferRunning = true
+        SetTransferControlsEnabled(false)
+
+        local movedCount = 0
+        local function TryMoveEntry(entry)
+            local itemID, _, locked = SafeGetBagItemInfo(entry.bag, entry.slot)
+            if not itemID or locked then return false end
+            if MAT_NAMES[itemID] and not LESSER_TO_GREATER[itemID]
+                and not bmState.withdrawnIDs[itemID]
+                and not GetMaterialSellStatus(itemID) then
+                SafeUseContainerItem(entry.bag, entry.slot)
+                movedCount = movedCount + 1
+                return true
+            end
+            return false
+        end
+
+        local function FinishMove()
+            bmState.transferRunning = false
+            SetTransferControlsEnabled(true)
+            if movedCount > 0 then
+                print(string.format("|cff00ff00[SalvagerTracker]|r Moved %d stack(s) of DE materials to bank.", movedCount))
+                if BankStillOpen() then
+                    UpdateBankCache()
+                end
+                if frame:IsShown() then
+                    UpdateSniperUI(false)
+                end
+            end
+            local function PostRefresh()
+                if BankStillOpen() then
+                    UpdateBankCache()
+                    RefreshBankMovePopup(false)
+                else
+                    bmFrame:Hide()
+                end
+            end
+            if C_Timer and C_Timer.After then
+                C_Timer.After(0.15, PostRefresh)
+            else
+                PostRefresh()
+            end
+        end
+
+        if not (C_Timer and C_Timer.After) then
+            for _, entry in ipairs(list) do
+                if not BankStillOpen() then break end
+                TryMoveEntry(entry)
+            end
+            FinishMove()
+            return
+        end
+
+        local function MoveStep(idx)
+            if not BankStillOpen() or idx > #list then
+                FinishMove()
+                return
+            end
+            TryMoveEntry(list[idx])
+            if idx < #list then
+                C_Timer.After(0.10, function() MoveStep(idx + 1) end)
+            else
+                C_Timer.After(0.12, FinishMove)
+            end
+        end
+        MoveStep(1)
+    end)
+
+    withdrawBtn:SetScript("OnClick", function()
+        if bmState.transferRunning then return end
+        local queue = {}
+        local labelByID = {}
+        for _, grp in ipairs(bmState.sellGroups) do
+            if bmState.selected[grp.id] then
+                labelByID[grp.id] = grp.name
+                for _, st in ipairs(grp.stacks) do
+                    table.insert(queue, st)
+                end
+            end
+        end
+        if #queue == 0 then
+            UpdateWithdrawActionButton()
+            return
+        end
+
+        bmState.transferRunning = true
+        bmState.suppressedDeposit = true
+        SetTransferControlsEnabled(false)
+
+        local withdrewStacks = 0
+        local withdrewCounts = {}
+        local orderedIDs = {}
+        local stoppedFull = false
+        local remainingStacks = 0
+
+        local function FinishWithdraw()
+            bmState.transferRunning = false
+            SetTransferControlsEnabled(true)
+            if withdrewStacks > 0 then
+                local parts = {}
+                for _, id in ipairs(orderedIDs) do
+                    table.insert(parts, string.format("%dx %s", withdrewCounts[id] or 0, labelByID[id] or MAT_NAMES[id] or ("Item #" .. id)))
+                end
+                local summaryStr = table.concat(parts, ", ")
+                if stoppedFull and remainingStacks > 0 then
+                    print(string.format("|cff00ff00[SalvagerTracker]|r Withdrew %d stack(s) (%s); bags full, %d stack(s) remain in bank.", withdrewStacks, summaryStr, remainingStacks))
+                else
+                    print(string.format("|cff00ff00[SalvagerTracker]|r Withdrew %d stack(s) (%s).", withdrewStacks, summaryStr))
+                end
+            elseif stoppedFull and remainingStacks > 0 then
+                print(string.format("|cffffaa00[SalvagerTracker]|r Player bags are full; %d stack(s) remain in bank.", remainingStacks))
+            end
+
+            local function PostRefresh()
+                if BankStillOpen() then
+                    UpdateBankCache()
+                    if frame:IsShown() then
+                        UpdateSniperUI(false)
+                    end
+                    RefreshBankMovePopup(false)
+                else
+                    bmFrame:Hide()
+                end
+            end
+            if C_Timer and C_Timer.After then
+                C_Timer.After(0.15, PostRefresh)
+            else
+                PostRefresh()
+            end
+        end
+
+        local function ProcessWithdrawIdx(idx, lockRetries)
+            if not BankStillOpen() or idx > #queue then
+                FinishWithdraw()
+                return
+            end
+
+            local entry = queue[idx]
+            local curID, curCount, locked = SafeGetBagItemInfo(entry.bag, entry.slot)
+            if curID ~= entry.itemID or (curCount or 0) <= 0 then
+                C_Timer.After(0.05, function() ProcessWithdrawIdx(idx + 1, 0) end)
+                return
+            end
+
+            if locked then
+                if (lockRetries or 0) < 2 and C_Timer and C_Timer.After then
+                    C_Timer.After(0.15, function() ProcessWithdrawIdx(idx, (lockRetries or 0) + 1) end)
+                    return
+                end
+                C_Timer.After(0.05, function() ProcessWithdrawIdx(idx + 1, 0) end)
+                return
+            end
+
+            if not HasPlayerBagSpaceForItem(entry.itemID, curCount) then
+                stoppedFull = true
+                remainingStacks = (#queue - idx) + 1
+                FinishWithdraw()
+                return
+            end
+
+            bmState.withdrawnIDs[entry.itemID] = true
+            SafeUseContainerItem(entry.bag, entry.slot)
+            withdrewStacks = withdrewStacks + 1
+            if not withdrewCounts[entry.itemID] then
+                withdrewCounts[entry.itemID] = 0
+                table.insert(orderedIDs, entry.itemID)
+            end
+            withdrewCounts[entry.itemID] = withdrewCounts[entry.itemID] + curCount
+
+            if idx < #queue then
+                C_Timer.After(0.12, function() ProcessWithdrawIdx(idx + 1, 0) end)
+            else
+                C_Timer.After(0.14, FinishWithdraw)
+            end
+        end
+
+        if not (C_Timer and C_Timer.After) then
+            for idx, entry in ipairs(queue) do
+                if not BankStillOpen() then break end
+                local curID, curCount, locked = SafeGetBagItemInfo(entry.bag, entry.slot)
+                if curID == entry.itemID and (curCount or 0) > 0 and not locked then
+                    if not HasPlayerBagSpaceForItem(entry.itemID, curCount) then
+                        stoppedFull = true
+                        remainingStacks = (#queue - idx) + 1
+                        break
+                    end
+                    bmState.withdrawnIDs[entry.itemID] = true
+                    SafeUseContainerItem(entry.bag, entry.slot)
+                    withdrewStacks = withdrewStacks + 1
+                    if not withdrewCounts[entry.itemID] then
+                        withdrewCounts[entry.itemID] = 0
+                        table.insert(orderedIDs, entry.itemID)
+                    end
+                    withdrewCounts[entry.itemID] = withdrewCounts[entry.itemID] + curCount
+                end
+            end
+            FinishWithdraw()
+            return
+        end
+
+        ProcessWithdrawIdx(1, 0)
+    end)
 end
 
 ------------------------------------------------------------
@@ -2658,10 +3311,10 @@ local function UpdateSniperUI(allowSpikeAlert)
             local baseline, baselineSrc = GetMaterialBaseline(row.id)
             local ratioPct = (baseline > 0) and ((p / baseline) * 100) or 100
 
-            if baseline > 0 and p > baseline then
+            local isSellFlagged, abovePct = GetMaterialSellStatus(row.id)
+            if isSellFlagged then
                 local _, _, bankOwned = GetOwnedMatCounts(row.id)
                 if bankOwned > 0 then
-                    local abovePct = math.floor((((p / baseline) * 100) - 100) + 0.5)
                     row.bankSellAlert = { bankCount = bankOwned, abovePct = abovePct }
                     table.insert(bankSellAlerts, string.format("%dx %s (+%d%%)", bankOwned, row.name, abovePct))
                 end
@@ -3987,17 +4640,15 @@ frame:SetScript("OnEvent", function(self, event, ...)
         if frame:IsShown() and sniperPanel:IsShown() then
             UpdateSniperUI(false)
         end
-        local bagMats = GetBagDEMaterials()
-        if #bagMats > 0 then
-            ShowBankMovePopup(bagMats)
-        else
-            bankMoveUI.frame:Hide()
+        if bankMoveUI.OnBankOpened then
+            bankMoveUI.OnBankOpened()
         end
 
     elseif event == "BANKFRAME_CLOSED" then
         isBankOpen = false
-        bankMoveUI.moveBtn:Enable()
-        bankMoveUI.frame:Hide()
+        if bankMoveUI.OnBankClosed then
+            bankMoveUI.OnBankClosed()
+        end
 
     elseif event == "PLAYERBANKSLOTS_CHANGED" or event == "PLAYERREAGENTBANKSLOTS_CHANGED" then
         if isBankOpen or (BankFrame and BankFrame:IsShown()) then
@@ -4042,69 +4693,6 @@ deMailBtn:SetScript("OnClick", function()
     if ns.ToggleDEFrame then
         ns.ToggleDEFrame()
     end
-end)
-
-bankMoveUI.moveBtn:SetScript("OnClick", function(self)
-    local list = GetBagDEMaterials()
-    if #list == 0 then
-        bankMoveUI.frame:Hide()
-        return
-    end
-    self:Disable()
-
-    local movedCount = 0
-    local function BankStillOpen()
-        return isBankOpen or (BankFrame and BankFrame:IsShown())
-    end
-
-    local function TryMoveEntry(entry)
-        local link = SafeGetBagItemLink(entry.bag, entry.slot)
-        local itemID = link and tonumber(link:match("item:(%d+)"))
-        if itemID and MAT_NAMES[itemID] and not LESSER_TO_GREATER[itemID] then
-            SafeUseContainerItem(entry.bag, entry.slot)
-            movedCount = movedCount + 1
-        end
-    end
-
-    local function FinishMove()
-        self:Enable()
-        bankMoveUI.frame:Hide()
-        if movedCount > 0 then
-            print(string.format("|cff00ff00[SalvagerTracker]|r Moved %d stack(s) of DE materials to bank.", movedCount))
-            if BankStillOpen() then
-                UpdateBankCache()
-            end
-            if frame:IsShown() then
-                UpdateSniperUI(false)
-            end
-        end
-    end
-
-    if not (C_Timer and C_Timer.After) then
-        for _, entry in ipairs(list) do
-            if not BankStillOpen() then break end
-            TryMoveEntry(entry)
-        end
-        FinishMove()
-        return
-    end
-
-    local function MoveStep(idx)
-        if not BankStillOpen() or idx > #list then
-            FinishMove()
-            return
-        end
-
-        TryMoveEntry(list[idx])
-
-        if idx < #list then
-            C_Timer.After(0.08, function() MoveStep(idx + 1) end)
-        else
-            C_Timer.After(0.10, FinishMove)
-        end
-    end
-
-    MoveStep(1)
 end)
 
 salvCheck:SetScript("OnClick", function(self)

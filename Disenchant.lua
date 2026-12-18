@@ -1145,7 +1145,7 @@ end
 ------------------------------------------------------------
 do
     local deFrame = CreateFrame("Frame", "SalvagerTrackerDEFrame", UIParent, "BackdropTemplate")
-    deFrame:SetSize(446, 480)
+    deFrame:SetSize(446, 492)
     deFrame:SetPoint("CENTER")
     deFrame:SetFrameStrata("DIALOG")
     deFrame:SetBackdrop({
@@ -1441,8 +1441,15 @@ do
     keepPlus:SetPoint("LEFT", keepValFS, "RIGHT", 4, 0)
     keepPlus:SetText("+")
 
+    local mailGuideFS = deFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    mailGuideFS:SetPoint("TOPLEFT", openMailBtn, "BOTTOMLEFT", 2, -7)
+    mailGuideFS:SetWidth(414)
+    mailGuideFS:SetJustifyH("LEFT")
+    if mailGuideFS.SetWordWrap then mailGuideFS:SetWordWrap(false) end
+    mailGuideFS:SetText("|cffffd100Tip:|r |cffffffffLeave mailbox open, press |r|cffffd100Open Bought Mail|r|cffffffff, then disenchant.|r")
+
     local mailHintFS = deFrame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    mailHintFS:SetPoint("TOPLEFT", openMailBtn, "BOTTOMLEFT", 2, -6)
+    mailHintFS:SetPoint("TOPLEFT", mailGuideFS, "BOTTOMLEFT", 0, -4)
     mailHintFS:SetWidth(414)
     mailHintFS:SetJustifyH("LEFT")
     mailHintFS:SetText("At 2:30 left switches to 1-at-a-time wind-down; stops mail at 10s left.")

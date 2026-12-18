@@ -2,6 +2,18 @@
 
 All notable changes to **Salvager Tracker** (`Arcane Salvager Tracker`) will be documented in this file.
 
+## v4.2.1 (2026-12-18)
+
+- **Market Prices Tooltip Baseline:** Hovering any material row on the **Market Prices** tab now displays its baseline price (with source label such as `TSM dbmarket`, `Rolling Avg`, or `Custom`) and the signed percentage difference vs. the current AH price (or `Baseline: N/A` when unavailable).
+- **DE Queue & AH Mail:** Added a concise bottom tip ("Tip: Leave mailbox open, press Open Bought Mail, then disenchant.") and nudged window height to 446 x 492 for clean spacing.
+
+## v4.2.0 (2026-12-18)
+
+- **Two-Way Bank Transfer & Sell-Mat Withdrawal:** Expanded the bank transfer popup (`DE Mats & Bank Transfer`) so opening the bank now detects both depositable DE mats in your bags and `BANK SELL REMINDER` mats sitting in your bank/reagent bank.
+  - Added a `Ready to sell in bank:` section with per-item checkboxes (e.g., `174x Vision Dust (+3%)`) and a `Take Sell Mats` button.
+  - Added paced stack withdrawals (`0.12s` per stack) with item-lock checks, bag free-slot / partial-stack merge guards, completion summaries in chat, and per-visit re-prompt protection.
+  - Updated `Move to Bank` to skip materials currently flagged to sell so newly withdrawn or sell-flagged stacks are not accidentally re-deposited.
+
 ## v4.1.1 (2026-12-17)
 
 - **DE / Mail 10-Second Wind-Down Cutoff:** Stopped the AH mail opener (`Open Bought Mail` / `Take 1`) completely once **10 seconds** remain on the Arcane Salvager buff (`MAIL_STOP_REMAINING_SEC = 10`), keeping bag disenchanting enabled so remaining items in bags finish disenchanting and resetting cleanly when the buff expires or is refreshed above 10s.
