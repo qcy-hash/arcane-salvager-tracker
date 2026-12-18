@@ -9,7 +9,7 @@ local function GetAddonVersion()
     elseif GetAddOnMetadata then
         ver = GetAddOnMetadata(ADDON_NAME, "Version")
     end
-    return (type(ver) == "string" and ver ~= "") and ver or "4.3.1"
+    return (type(ver) == "string" and ver ~= "") and ver or "4.3.2"
 end
 
 local GUIDE_VERSION = GetAddonVersion()
@@ -86,13 +86,13 @@ Click the |cffffd700DE / Mail|r button in the main tab bar or type |cffffd700/st
   • |cffffd700Equipment Manager Protection|r: Any item saved in an Equipment Manager set is skipped automatically.
   • |cffffd700Built-In & Learned Blacklist|r: Known non-disenchantable items are skipped automatically, and any item that fails disenchanting is learned and saved permanently so it never clogs your queue again.
   • |cffffd700Never DE List|r: |cffffd700Right-Click|r any queued row to add it to your persistent Never DE list. Click |cffffffffNever List|r to review, remove, or clear entries.
-  • |cffffd700Arcane Salvager Buff Lock|r: Keep |cffffffffLock without Arcane Salvager buff|r checked to disable the Disenchant button whenever the buff is missing.
+  • |cffffd700Arcane Salvager Buff Lock|r: During an active |cffffffffBatch Session|r, keep |cffffffffLock without Arcane Salvager buff|r checked to disable the Disenchant button whenever the buff is missing (casual DE stays unlocked when Batch is off).
   • |cffffd700Click or Scroll to Disenchant|r: Click the Disenchant button or enable |cffffffffScroll to Disenchant|r to cast Disenchant by scrolling your mouse wheel over the window (extra ticks are ignored while casting).
 
 |cffffd100Smart AH Mail Opener|r
 |cffffd100Tip:|r Leave mailbox open, press |cffffd100Open Bought Mail|r, then disenchant.
   • |cffffd700Keep Free (default 3)|r: Reserves free normal bag slots; pauses automatically when bags reach the limit and resumes as disenchanting clears space. Use |cffffffffTake 1|r to pull a single item manually.
-  • |cffffaa002:30 Wind-Down Mode|r: At |cffffd7002:30|r remaining on Arcane Salvager, plays an alert and switches to |cffffffff1-at-a-time wind-down|r (only pulling 1 item whenever your DE queue has <= 1 item).
+  • |cffffaa002:30 Wind-Down Mode|r: During an active |cffffffffBatch Session|r, at |cffffd7002:30|r remaining on Arcane Salvager, plays an alert and switches to |cffffffff1-at-a-time wind-down|r (only pulling 1 item whenever your DE queue has <= 1 item).
   • |cffff660010s Final Mail Stop|r: At |cffffd70010 seconds|r remaining on Arcane Salvager, mail looting halts completely while keeping Disenchant active so the last items already in your bags finish disenchanting before the buff expires.]]
     },
     {
@@ -104,19 +104,19 @@ Click the |cffffd700DE / Mail|r button in the main tab bar or type |cffffd700/st
   |cffffd7002.|r Click |cffffd700Start Batch|r |cffff3333BEFORE|r looting AH mail so buyout costs and item counts record into the session.
   |cffffd7003.|r Loot AH mail (manually, via TSM Mail, or with |cffffffffDE / Mail|r). The timer stays armed (|cffffffffWaiting for Arcane Salvager buff...|r) until first buff detection.
   |cffffd7004.|r Drop your Arcane Salvager and disenchant:
-     • Timer starts once on first buff detection (walking out of range won't reset it).
+     • Buff checks, alarms, DE buff locking, and mail wind-down run only during an active |cffffffffBatch Session|r (timer starts once on first buff detection; walking out of range won't reset it).
      • Countdown warnings fire at |cffffd7002:00|r, |cffffd7001:00|r, and |cffffd7000:00|r.
      • Disenchanting without the buff—or buff expiration mid-batch—fires a loud Master-channel double-beep alarm and red chat warning.
      • Dropping a second Salvager in the same run? Click |cffffd700Reset Timer (15:00)|r to keep all items and spend in one batch.
   |cffffd7005.|r Click |cffffd700Stop Batch|r when done:
      • Snapshots current material prices into the |cffffffffHistory|r tab (12 batches per page) so past runs never drift.
-     • Automatically opens |cffffd700Combine Lesser Essences|r if you hold 3+ of any Lesser Essence (1 click converts 3 Lesser -> 1 Greater).
+     • Automatically opens |cffffd700Combine Lesser Essences|r if you hold 3+ of any Lesser Essence (click |cffffffffCombine|r or scroll your mouse wheel over the popup via |cffffffffScroll-to-Combine|r to convert 3 Lesser -> 1 Greater).
 
 |cffffd100Google Sheets Export|r
 Click |cffffd700Export Sheet|r (Batch Session), |cffffd700Export|r (single History row), or |cffffd700Export All|r (History tab) and choose |cffffd700TSV|r (direct Ctrl+C / Ctrl+V into Google Sheets starting at Column B) or |cffffd700CSV|r.
 
 |cffffd100Two-Way Bank Transfer (DE Mats & Bank Transfer)|r
-Opening your Bank automatically pops up |cffffffffDE Mats & Bank Transfer|r whenever eligible stacks exist:
+Opening your Bank automatically pops up |cffffffffDE Mats & Bank Transfer|r whenever eligible stacks exist, and automatically hides after a single click once 0 items remain:
   • |cffffd700Move to Bank|r: Deposits Dusts, Greater Essences, and Shards from bags and Reagent Bag while skipping Lesser Essences, sell-flagged mats, and items just withdrawn this visit.
   • |cff00ff00Ready to Sell in Bank|r: Lists |cff00ff00BANK SELL REMINDER|r mats in your bank/reagent bank with per-item checkboxes and paced |cffffd700Take Sell Mats|r withdrawal (checks free bag slots and partial-stack merges automatically).]]
     },

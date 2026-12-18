@@ -9,7 +9,7 @@ local function GetAddonVersion()
     elseif GetAddOnMetadata then
         ver = GetAddOnMetadata(ADDON_NAME, "Version")
     end
-    return (type(ver) == "string" and ver ~= "") and ver or "4.3.1"
+    return (type(ver) == "string" and ver ~= "") and ver or "4.3.2"
 end
 
 local ADDON_VERSION = GetAddonVersion()
@@ -658,35 +658,97 @@ local function PlayMissingBuffAlarm()
     end
 end
 
-local function HasSalvagerBuff()
-    for i = 1, 200 do
-        local name
-        if C_UnitAuras and C_UnitAuras.GetBuffDataByIndex then
-            local aura = C_UnitAuras.GetBuffDataByIndex("player", i)
-            if not aura then break end
-            name = aura.name
-        elseif UnitBuff then
-            name = UnitBuff("player", i)
-            if not name then break end
-        else
-            break
-        end
-        if type(name) == "string" and not (issecretvalue and issecretvalue(name)) then
-            local lower = name:lower()
-            if lower:find("boosted disenchanting", 1, true) or lower:find("arcane salvager", 1, true) then
-                return true
-            end
-        end
-    end
-    return false
-end
-
 local session
 local GetSessionElapsed
 
-local function GetSalvagerBuffRemaining()
+local function HasSalvagerBuff(forceCheck)
+    if not forceCheck and not (session and session.active) then
+        return false, false
+    end
+    if C_Secrets and C_Secrets.ShouldAurasBeSecret then
+        local okSec, sec = pcall(C_Secrets.ShouldAurasBeSecret)
+        if okSec and sec then
+            return false, true
+        end
+    end
+
+    if C_UnitAuras and C_UnitAuras.GetPlayerAuraBySpellID then
+        local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, 1283701)
+        if not ok then
+            return false, true
+        end
+        if aura ~= nil then
+            if issecretvalue and issecretvalue(aura) then
+                return false, true
+            end
+            if type(aura) == "table" then
+                local spellId = aura.spellId
+                if issecretvalue and issecretvalue(spellId) then
+                    return false, true
+                end
+                if spellId == 1283701 then
+                    return true, false
+                end
+            end
+        end
+    end
+
+    local sawSecret = false
+    for i = 1, 200 do
+        local name, spellId
+        if C_UnitAuras and C_UnitAuras.GetBuffDataByIndex then
+            local ok, aura = pcall(C_UnitAuras.GetBuffDataByIndex, "player", i)
+            if not ok then
+                return false, true
+            end
+            if not aura then break end
+            if issecretvalue and issecretvalue(aura) then
+                sawSecret = true
+                break
+            end
+            if type(aura) == "table" then
+                name = aura.name
+                spellId = aura.spellId
+            end
+        elseif UnitBuff then
+            local ok, n = pcall(UnitBuff, "player", i)
+            if not ok then
+                return false, true
+            end
+            if not n then break end
+            name = n
+        else
+            break
+        end
+        if not (issecretvalue and issecretvalue(spellId)) and spellId == 1283701 then
+            return true, false
+        end
+        if issecretvalue and issecretvalue(name) then
+            sawSecret = true
+        elseif type(name) == "string" then
+            local lower = name:lower()
+            if lower:find("boosted disenchanting", 1, true) or lower:find("arcane salvager", 1, true) then
+                return true, false
+            end
+        end
+    end
+    return false, sawSecret
+end
+
+local function GetSalvagerBuffRemaining(forceCheck)
+    if not forceCheck and not (session and session.active) then
+        return nil, false
+    end
+    local aurasUnreadable = false
+    if C_Secrets and C_Secrets.ShouldAurasBeSecret then
+        local okSec, sec = pcall(C_Secrets.ShouldAurasBeSecret)
+        if okSec and sec then
+            aurasUnreadable = true
+        end
+    end
+
     local function readExp(aura)
-        if type(aura) ~= "table" then return nil end
+        if type(aura) ~= "table" or (issecretvalue and issecretvalue(aura)) then return nil end
         local exp = aura.expirationTime
         if type(exp) == "number" and not (issecretvalue and issecretvalue(exp)) and exp > 0 then
             return math.max(0, exp - GetTime())
@@ -694,32 +756,57 @@ local function GetSalvagerBuffRemaining()
         return nil
     end
 
-    if C_UnitAuras and C_UnitAuras.GetPlayerAuraBySpellID then
+    if not aurasUnreadable and C_UnitAuras and C_UnitAuras.GetPlayerAuraBySpellID then
         local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, 1283701)
-        if ok and aura then
+        if not ok then
+            aurasUnreadable = true
+        elseif aura then
             local rem = readExp(aura)
             if rem ~= nil then return rem end
         end
     end
 
-    for i = 1, 200 do
-        local name, expTime
-        if C_UnitAuras and C_UnitAuras.GetBuffDataByIndex then
-            local aura = C_UnitAuras.GetBuffDataByIndex("player", i)
-            if not aura then break end
-            name = aura.name
-            expTime = aura.expirationTime
-        elseif UnitBuff then
-            local n, _, _, _, _, e = UnitBuff("player", i)
-            if not n then break end
-            name = n
-            expTime = e
-        else
-            break
-        end
-        if type(name) == "string" and not (issecretvalue and issecretvalue(name)) then
-            local lower = name:lower()
-            if lower:find("boosted disenchanting", 1, true) or lower:find("arcane salvager", 1, true) then
+    if not aurasUnreadable then
+        for i = 1, 200 do
+            local name, expTime, spellId
+            if C_UnitAuras and C_UnitAuras.GetBuffDataByIndex then
+                local ok, aura = pcall(C_UnitAuras.GetBuffDataByIndex, "player", i)
+                if not ok then
+                    aurasUnreadable = true
+                    break
+                end
+                if not aura then break end
+                if issecretvalue and issecretvalue(aura) then
+                    aurasUnreadable = true
+                    break
+                end
+                if type(aura) == "table" then
+                    name = aura.name
+                    expTime = aura.expirationTime
+                    spellId = aura.spellId
+                end
+            elseif UnitBuff then
+                local ok, n, _, _, _, _, e = pcall(UnitBuff, "player", i)
+                if not ok then
+                    aurasUnreadable = true
+                    break
+                end
+                if not n then break end
+                name = n
+                expTime = e
+            else
+                break
+            end
+            local matched = false
+            if not (issecretvalue and issecretvalue(spellId)) and spellId == 1283701 then
+                matched = true
+            elseif type(name) == "string" and not (issecretvalue and issecretvalue(name)) then
+                local lower = name:lower()
+                if lower:find("boosted disenchanting", 1, true) or lower:find("arcane salvager", 1, true) then
+                    matched = true
+                end
+            end
+            if matched then
                 if type(expTime) == "number" and not (issecretvalue and issecretvalue(expTime)) and expTime > 0 then
                     return math.max(0, expTime - GetTime())
                 end
@@ -728,10 +815,11 @@ local function GetSalvagerBuffRemaining()
         end
     end
 
-    if HasSalvagerBuff() and session.active and session.includeSalvager and session.startTime then
+    local hasBuff, unreadable = HasSalvagerBuff(forceCheck)
+    if (hasBuff or (unreadable and session.hadSalvagerBuff)) and session.active and session.includeSalvager and session.startTime then
         return math.max(0, SALVAGER_DURATION - GetSessionElapsed())
     end
-    return nil
+    return nil, false
 end
 
 local function CopyMatsTable(mats)
@@ -814,7 +902,7 @@ local function ResetTimerOnly()
     session.warned0m = false
     if session.active then
         if session.includeSalvager then
-            session.startTime = HasSalvagerBuff() and GetTime() or nil
+            session.startTime = HasSalvagerBuff(true) and GetTime() or nil
         else
             session.startTime = GetTime()
         end
@@ -1276,6 +1364,9 @@ ns.FormatSilver = FormatSilver
 ns.FormatMoney = FormatMoney
 ns.HasSalvagerBuff = HasSalvagerBuff
 ns.GetSalvagerBuffRemaining = GetSalvagerBuffRemaining
+ns.IsBatchSessionActive = function()
+    return (session and session.active) and true or false
+end
 ns.PlayAlertSound = PlayAlertSound
 ns.sniperHooks = {}
 ns.matScanHooks = {}
@@ -2190,6 +2281,9 @@ do
 
     local bmState = {
         transferRunning = false,
+        pendingPostRefresh = false,
+        sawTransferEvent = false,
+        postRefreshToken = 0,
         dismissedThisVisit = false,
         suppressedDeposit = false,
         withdrawnIDs = {},
@@ -2439,6 +2533,7 @@ do
 
     local function SetTransferControlsEnabled(enabled)
         if enabled then
+            moveBtn:SetText("Move to Bank")
             if #bmState.depositList > 0 then moveBtn:Enable() else moveBtn:Disable() end
             for _, row in ipairs(bankMoveUI.rows) do
                 if row:IsShown() then row.chk:Enable() end
@@ -2446,6 +2541,9 @@ do
             UpdateWithdrawActionButton()
         else
             moveBtn:Disable()
+            if bmState.transferRunning then
+                moveBtn:SetText("Moving...")
+            end
             withdrawBtn:Disable()
             for _, row in ipairs(bankMoveUI.rows) do
                 row.chk:Disable()
@@ -2569,8 +2667,66 @@ do
         bmFrame:Show()
     end
 
+    local function CompletePostRefresh()
+        bmState.pendingPostRefresh = false
+        bmState.sawTransferEvent = false
+        bmState.transferRunning = false
+        bmState.postRefreshToken = (bmState.postRefreshToken or 0) + 1
+        if not BankStillOpen() then
+            SetTransferControlsEnabled(true)
+            bmFrame:Hide()
+            return
+        end
+        UpdateBankCache()
+        if frame:IsShown() then
+            UpdateSniperUI(false)
+        end
+        RefreshBankMovePopup(false)
+    end
+
+    local function SchedulePostTransferRefresh(movedAny)
+        bmState.pendingPostRefresh = true
+        bmState.postRefreshToken = (bmState.postRefreshToken or 0) + 1
+        local token = bmState.postRefreshToken
+
+        if not BankStillOpen() or not movedAny or not (C_Timer and C_Timer.After) then
+            CompletePostRefresh()
+            return
+        end
+
+        local delay = bmState.sawTransferEvent and 0.05 or 0.25
+        C_Timer.After(delay, function()
+            if bmState.pendingPostRefresh and bmState.postRefreshToken == token then
+                CompletePostRefresh()
+            end
+        end)
+    end
+
+    bmFrame:RegisterEvent("BAG_UPDATE_DELAYED")
+    pcall(bmFrame.RegisterEvent, bmFrame, "PLAYERBANKSLOTS_CHANGED")
+    pcall(bmFrame.RegisterEvent, bmFrame, "PLAYERREAGENTBANKSLOTS_CHANGED")
+    bmFrame:SetScript("OnEvent", function(_, event)
+        if bmState.pendingPostRefresh then
+            if event == "BAG_UPDATE_DELAYED" or not (C_Timer and C_Timer.After) then
+                CompletePostRefresh()
+            else
+                bmState.sawTransferEvent = true
+            end
+        elseif bmState.transferRunning then
+            bmState.sawTransferEvent = true
+        elseif bmFrame:IsShown() and BankStillOpen() then
+            if event == "PLAYERBANKSLOTS_CHANGED" or event == "PLAYERREAGENTBANKSLOTS_CHANGED" then
+                UpdateBankCache()
+            end
+            RefreshBankMovePopup(false)
+        end
+    end)
+
     function bankMoveUI.OnBankOpened()
         bmState.transferRunning = false
+        bmState.pendingPostRefresh = false
+        bmState.sawTransferEvent = false
+        bmState.postRefreshToken = (bmState.postRefreshToken or 0) + 1
         bmState.dismissedThisVisit = false
         bmState.suppressedDeposit = false
         wipe(bmState.withdrawnIDs)
@@ -2580,6 +2736,9 @@ do
 
     function bankMoveUI.OnBankClosed()
         bmState.transferRunning = false
+        bmState.pendingPostRefresh = false
+        bmState.sawTransferEvent = false
+        bmState.postRefreshToken = (bmState.postRefreshToken or 0) + 1
         bmState.dismissedThisVisit = false
         bmState.suppressedDeposit = false
         wipe(bmState.withdrawnIDs)
@@ -2589,13 +2748,16 @@ do
     end
 
     moveBtn:SetScript("OnClick", function()
-        if bmState.transferRunning then return end
+        if bmState.transferRunning or bmState.pendingPostRefresh then return end
         local list = GetBagDEMaterials(true, bmState.withdrawnIDs)
         if #list == 0 then
             RefreshBankMovePopup(false)
             return
         end
         bmState.transferRunning = true
+        bmState.pendingPostRefresh = false
+        bmState.sawTransferEvent = false
+        bmState.postRefreshToken = (bmState.postRefreshToken or 0) + 1
         SetTransferControlsEnabled(false)
 
         local movedCount = 0
@@ -2605,6 +2767,7 @@ do
             if MAT_NAMES[itemID] and not LESSER_TO_GREATER[itemID]
                 and not bmState.withdrawnIDs[itemID]
                 and not GetMaterialSellStatus(itemID) then
+                bmState.sawTransferEvent = false
                 SafeUseContainerItem(entry.bag, entry.slot)
                 movedCount = movedCount + 1
                 return true
@@ -2613,30 +2776,10 @@ do
         end
 
         local function FinishMove()
-            bmState.transferRunning = false
-            SetTransferControlsEnabled(true)
             if movedCount > 0 then
                 print(string.format("|cff00ff00[SalvagerTracker]|r Moved %d stack(s) of DE materials to bank.", movedCount))
-                if BankStillOpen() then
-                    UpdateBankCache()
-                end
-                if frame:IsShown() then
-                    UpdateSniperUI(false)
-                end
             end
-            local function PostRefresh()
-                if BankStillOpen() then
-                    UpdateBankCache()
-                    RefreshBankMovePopup(false)
-                else
-                    bmFrame:Hide()
-                end
-            end
-            if C_Timer and C_Timer.After then
-                C_Timer.After(0.15, PostRefresh)
-            else
-                PostRefresh()
-            end
+            SchedulePostTransferRefresh(movedCount > 0)
         end
 
         if not (C_Timer and C_Timer.After) then
@@ -2664,7 +2807,7 @@ do
     end)
 
     withdrawBtn:SetScript("OnClick", function()
-        if bmState.transferRunning then return end
+        if bmState.transferRunning or bmState.pendingPostRefresh then return end
         local queue = {}
         local labelByID = {}
         for _, grp in ipairs(bmState.sellGroups) do
@@ -2681,7 +2824,9 @@ do
         end
 
         bmState.transferRunning = true
-        bmState.suppressedDeposit = true
+        bmState.pendingPostRefresh = false
+        bmState.sawTransferEvent = false
+        bmState.postRefreshToken = (bmState.postRefreshToken or 0) + 1
         SetTransferControlsEnabled(false)
 
         local withdrewStacks = 0
@@ -2691,8 +2836,6 @@ do
         local remainingStacks = 0
 
         local function FinishWithdraw()
-            bmState.transferRunning = false
-            SetTransferControlsEnabled(true)
             if withdrewStacks > 0 then
                 local parts = {}
                 for _, id in ipairs(orderedIDs) do
@@ -2708,22 +2851,7 @@ do
                 print(string.format("|cffffaa00[SalvagerTracker]|r Player bags are full; %d stack(s) remain in bank.", remainingStacks))
             end
 
-            local function PostRefresh()
-                if BankStillOpen() then
-                    UpdateBankCache()
-                    if frame:IsShown() then
-                        UpdateSniperUI(false)
-                    end
-                    RefreshBankMovePopup(false)
-                else
-                    bmFrame:Hide()
-                end
-            end
-            if C_Timer and C_Timer.After then
-                C_Timer.After(0.15, PostRefresh)
-            else
-                PostRefresh()
-            end
+            SchedulePostTransferRefresh(withdrewStacks > 0)
         end
 
         local function ProcessWithdrawIdx(idx, lockRetries)
@@ -2756,6 +2884,7 @@ do
             end
 
             bmState.withdrawnIDs[entry.itemID] = true
+            bmState.sawTransferEvent = false
             SafeUseContainerItem(entry.bag, entry.slot)
             withdrewStacks = withdrewStacks + 1
             if not withdrewCounts[entry.itemID] then
@@ -2782,6 +2911,7 @@ do
                         break
                     end
                     bmState.withdrawnIDs[entry.itemID] = true
+                    bmState.sawTransferEvent = false
                     SafeUseContainerItem(entry.bag, entry.slot)
                     withdrewStacks = withdrewStacks + 1
                     if not withdrewCounts[entry.itemID] then
@@ -2836,7 +2966,7 @@ do
     cfSub:SetPoint("TOPLEFT", 16, -34)
     cfSub:SetWidth(328)
     cfSub:SetJustifyH("CENTER")
-    cfSub:SetText("Click Combine to convert 3 Lesser -> 1 Greater.")
+    cfSub:SetText("Click Combine or scroll here (3 Lesser -> 1 Greater).")
 
     for i, ess in ipairs(LESSER_ESSENCE_LIST) do
         local icon = cf:CreateTexture(nil, "ARTWORK")
@@ -2876,6 +3006,82 @@ do
             cf:Hide()
         end
     end)
+
+    local scrollBtn = CreateFrame("Button", "SalvagerTrackerCombineScrollBtn", cf, "SecureActionButtonTemplate")
+    scrollBtn:SetSize(1, 1)
+    scrollBtn:SetPoint("BOTTOMLEFT", 0, 0)
+    scrollBtn:EnableMouse(false)
+    scrollBtn:RegisterForClicks("AnyDown", "AnyUp")
+    scrollBtn:SetAttribute("useOnKeyDown", false)
+    scrollBtn:SetAttribute("type", nil)
+    scrollBtn:SetAttribute("macrotext", nil)
+    combineUI.scrollBtn = scrollBtn
+    combineUI.scrollTargetID = nil
+
+    local bindOwner = CreateFrame("Frame", "SalvagerTrackerCombineBindOwner", UIParent)
+    local bindingActive = false
+    local hoverAccum = 0
+
+    local function ClearCombineBinding()
+        if bindingActive and not (InCombatLockdown and InCombatLockdown()) then
+            if ClearOverrideBindings then
+                ClearOverrideBindings(bindOwner)
+            end
+            bindingActive = false
+        end
+    end
+
+    local function UpdateCombineScrollBinding()
+        local want = cf:IsShown()
+            and cf:IsMouseOver()
+            and not (cfClose:IsMouseOver() or cfDismiss:IsMouseOver())
+            and (combineUI.scrollTargetID ~= nil)
+            and not (InCombatLockdown and InCombatLockdown())
+        if want then
+            if not bindingActive and SetOverrideBindingClick then
+                SetOverrideBindingClick(bindOwner, true, "MOUSEWHEELUP", "SalvagerTrackerCombineScrollBtn")
+                SetOverrideBindingClick(bindOwner, true, "MOUSEWHEELDOWN", "SalvagerTrackerCombineScrollBtn")
+                bindingActive = true
+            end
+        else
+            ClearCombineBinding()
+        end
+    end
+    combineUI.UpdateScrollBinding = UpdateCombineScrollBinding
+
+    cf:SetScript("OnEnter", UpdateCombineScrollBinding)
+    cf:SetScript("OnLeave", UpdateCombineScrollBinding)
+    cfClose:SetScript("OnEnter", UpdateCombineScrollBinding)
+    cfClose:SetScript("OnLeave", UpdateCombineScrollBinding)
+    cfDismiss:SetScript("OnEnter", UpdateCombineScrollBinding)
+    cfDismiss:SetScript("OnLeave", UpdateCombineScrollBinding)
+    cf:SetScript("OnShow", function()
+        hoverAccum = 0
+        UpdateCombineScrollBinding()
+    end)
+    cf:SetScript("OnHide", function()
+        hoverAccum = 0
+        ClearCombineBinding()
+    end)
+    cf:SetScript("OnUpdate", function(_, elapsed)
+        hoverAccum = hoverAccum + (elapsed or 0)
+        if hoverAccum < 0.15 then return end
+        hoverAccum = 0
+        UpdateCombineScrollBinding()
+    end)
+
+    bindOwner:RegisterEvent("PLAYER_REGEN_DISABLED")
+    bindOwner:RegisterEvent("PLAYER_REGEN_ENABLED")
+    bindOwner:SetScript("OnEvent", function(_, event)
+        if event == "PLAYER_REGEN_DISABLED" then
+            if not (InCombatLockdown and InCombatLockdown()) and ClearOverrideBindings then
+                ClearOverrideBindings(bindOwner)
+                bindingActive = false
+            end
+        elseif event == "PLAYER_REGEN_ENABLED" then
+            UpdateCombineScrollBinding()
+        end
+    end)
 end
 
 local function RefreshCombinePopup(showIfFound, autoHideIfEmpty)
@@ -2883,10 +3089,14 @@ local function RefreshCombinePopup(showIfFound, autoHideIfEmpty)
 
     local cf = combineUI.frame
     local visibleCount = 0
+    local firstID = nil
 
     for _, row in ipairs(combineUI.rows) do
         local bagCount = QueryLiveItemCounts(row.id)
         if bagCount >= 3 then
+            if not firstID then
+                firstID = row.id
+            end
             visibleCount = visibleCount + 1
             local y = -58 - ((visibleCount - 1) * 28)
             local combines = math.floor(bagCount / 3)
@@ -2911,6 +3121,17 @@ local function RefreshCombinePopup(showIfFound, autoHideIfEmpty)
         end
     end
 
+    combineUI.scrollTargetID = firstID
+    if combineUI.scrollBtn then
+        if firstID then
+            combineUI.scrollBtn:SetAttribute("type", "macro")
+            combineUI.scrollBtn:SetAttribute("macrotext", "/use item:" .. firstID)
+        else
+            combineUI.scrollBtn:SetAttribute("type", nil)
+            combineUI.scrollBtn:SetAttribute("macrotext", nil)
+        end
+    end
+
     if visibleCount > 0 then
         cf:SetHeight(58 + (visibleCount * 28) + 46)
         if showIfFound then
@@ -2918,6 +3139,10 @@ local function RefreshCombinePopup(showIfFound, autoHideIfEmpty)
         end
     elseif autoHideIfEmpty then
         cf:Hide()
+    end
+
+    if combineUI.UpdateScrollBinding then
+        combineUI.UpdateScrollBinding()
     end
 end
 
@@ -3176,14 +3401,19 @@ local function UpdateBracketTableUI()
 end
 
 local function UpdateBuffStatusUI()
-    if HasSalvagerBuff() then
+    if not (session and session.active) then
+        buffStatusText:SetText("|cff888888Salvager Buff: Batch off|r")
+        return
+    end
+    local hasBuff, aurasUnreadable = HasSalvagerBuff()
+    if hasBuff then
         buffStatusText:SetText("|cff00ff00Salvager Buff: ACTIVE|r")
-    elseif session.active and session.includeSalvager then
+    elseif aurasUnreadable then
+        buffStatusText:SetText("|cffffaa00Salvager Buff: Restricted|r")
+    elseif session.includeSalvager then
         buffStatusText:SetText("|cffff2222Salvager Buff: MISSING!|r")
-    elseif not session.includeSalvager then
-        buffStatusText:SetText("|cff888888Salvager Buff: Disabled|r")
     else
-        buffStatusText:SetText("|cff888888Salvager Buff: Inactive|r")
+        buffStatusText:SetText("|cff888888Salvager Buff: Disabled|r")
     end
 end
 
@@ -3245,7 +3475,10 @@ end
 local function SyncSalvagerBuffState()
     if not (session.active and session.includeSalvager) then return end
 
-    if HasSalvagerBuff() then
+    local hasBuff, aurasUnreadable = HasSalvagerBuff()
+    if aurasUnreadable then return end
+
+    if hasBuff then
         session.hadSalvagerBuff = true
         if not session.startTime then
             session.startTime = GetTime()
@@ -3267,7 +3500,8 @@ end
 local function CheckMissingSalvagerBuff()
     if not (session.active and session.includeSalvager) then return end
     SyncSalvagerBuffState()
-    if HasSalvagerBuff() then return end
+    local hasBuff, aurasUnreadable = HasSalvagerBuff()
+    if hasBuff or aurasUnreadable then return end
 
     local now = GetTime()
     if not session.lastBuffSoundWarn or (now - session.lastBuffSoundWarn) >= BUFF_SOUND_THROTTLE then
@@ -4662,7 +4896,7 @@ frame:SetScript("OnEvent", function(self, event, ...)
 
     elseif event == "UNIT_AURA" then
         local unit = ...
-        if unit == "player" then
+        if unit == "player" and session.active then
             SyncSalvagerBuffState()
             if frame:IsShown() and sessionPanel:IsShown() then
                 UpdateBuffStatusUI()
@@ -4737,7 +4971,7 @@ salvCheck:SetScript("OnClick", function(self)
             session.salvagerCost = GetSalvagerCraftCost()
         end
         if session.active then
-            session.hadSalvagerBuff = HasSalvagerBuff()
+            session.hadSalvagerBuff = HasSalvagerBuff(true)
         end
     elseif session.active and not session.startTime then
         session.startTime = GetTime()
@@ -4751,7 +4985,7 @@ startBtn:SetScript("OnClick", function()
     session.includeSalvager = salvCheck:GetChecked() and true or false
     session.salvagerCost = GetSalvagerCraftCost()
     if session.includeSalvager then
-        if HasSalvagerBuff() then
+        if HasSalvagerBuff(true) then
             session.startTime = GetTime()
             session.hadSalvagerBuff = true
         else
@@ -4764,6 +4998,9 @@ startBtn:SetScript("OnClick", function()
     startBtn:Disable()
     stopBtn:Enable()
     UpdateSessionUI()
+    if ns.OnBatchSessionChanged then
+        ns.OnBatchSessionChanged()
+    end
     prevBagGear = SafeBuildBagGearSnapshot()
     if session.includeSalvager and not session.startTime then
         print("|cff00ff00[SalvagerTracker]|r Batch started. Loot AH mail freely — 15:00 timer will start automatically when Arcane Salvager buff is detected.")
@@ -4779,6 +5016,9 @@ stopBtn:SetScript("OnClick", function()
     startBtn:Enable()
     stopBtn:Disable()
     UpdateSessionUI()
+    if ns.OnBatchSessionChanged then
+        ns.OnBatchSessionChanged()
+    end
 
     local activeSalvCost = session.includeSalvager and session.salvagerCost or 0
     local grossMats = ComputeMatsGrossValue(session.mats)
@@ -4816,6 +5056,9 @@ resetBtn:SetScript("OnClick", function()
     startBtn:Enable()
     stopBtn:Disable()
     UpdateSessionUI()
+    if ns.OnBatchSessionChanged then
+        ns.OnBatchSessionChanged()
+    end
 end)
 
 resetTimerBtn:SetScript("OnClick", function()

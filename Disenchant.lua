@@ -382,41 +382,92 @@ local function SafeGetMatPrice(itemID)
     return p or 0
 end
 
-local function SafeHasSalvagerBuff()
+function deState.IsBatchSessionActive()
+    return (ns and ns.IsBatchSessionActive and ns.IsBatchSessionActive()) and true or false
+end
+
+local function SafeHasSalvagerBuff(forceCheck)
+    if not forceCheck and not deState.IsBatchSessionActive() then
+        return false, false
+    end
     if ns and ns.HasSalvagerBuff then
-        return ns.HasSalvagerBuff()
+        return ns.HasSalvagerBuff(forceCheck)
+    end
+    if C_Secrets and C_Secrets.ShouldAurasBeSecret then
+        local okSec, sec = pcall(C_Secrets.ShouldAurasBeSecret)
+        if okSec and sec then
+            return false, true
+        end
     end
     if C_UnitAuras and C_UnitAuras.GetPlayerAuraBySpellID then
         local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, SALVAGER_AURA_SPELL)
-        if ok and aura then return true end
-    end
-    for i = 1, 200 do
-        local name
-        if C_UnitAuras and C_UnitAuras.GetBuffDataByIndex then
-            local aura = C_UnitAuras.GetBuffDataByIndex("player", i)
-            if not aura then break end
-            name = aura.name
-        elseif UnitBuff then
-            name = UnitBuff("player", i)
-            if not name then break end
-        else
-            break
+        if not ok then
+            return false, true
         end
-        if type(name) == "string" and not IsSecret(name) then
-            local lower = name:lower()
-            if lower:find("boosted disenchanting", 1, true) or lower:find("arcane salvager", 1, true) then
-                return true
+        if aura ~= nil then
+            if IsSecret(aura) then
+                return false, true
+            end
+            if type(aura) == "table" then
+                if IsSecret(aura.spellId) then
+                    return false, true
+                end
+                if aura.spellId == SALVAGER_AURA_SPELL then
+                    return true, false
+                end
             end
         end
     end
-    return false
+    local sawSecret = false
+    for i = 1, 200 do
+        local name, spellId
+        if C_UnitAuras and C_UnitAuras.GetBuffDataByIndex then
+            local ok, aura = pcall(C_UnitAuras.GetBuffDataByIndex, "player", i)
+            if not ok then
+                return false, true
+            end
+            if not aura then break end
+            if IsSecret(aura) then
+                sawSecret = true
+                break
+            end
+            if type(aura) == "table" then
+                name = aura.name
+                spellId = aura.spellId
+            end
+        elseif UnitBuff then
+            local ok, n = pcall(UnitBuff, "player", i)
+            if not ok then
+                return false, true
+            end
+            if not n then break end
+            name = n
+        else
+            break
+        end
+        if not IsSecret(spellId) and spellId == SALVAGER_AURA_SPELL then
+            return true, false
+        end
+        if IsSecret(name) then
+            sawSecret = true
+        elseif type(name) == "string" then
+            local lower = name:lower()
+            if lower:find("boosted disenchanting", 1, true) or lower:find("arcane salvager", 1, true) then
+                return true, false
+            end
+        end
+    end
+    return false, sawSecret
 end
 
-local function SafeGetSalvagerBuffRemaining()
-    if ns and ns.GetSalvagerBuffRemaining then
-        return ns.GetSalvagerBuffRemaining()
+local function SafeGetSalvagerBuffRemaining(forceCheck)
+    if not forceCheck and not deState.IsBatchSessionActive() then
+        return nil, false
     end
-    return nil
+    if ns and ns.GetSalvagerBuffRemaining then
+        return ns.GetSalvagerBuffRemaining(forceCheck)
+    end
+    return nil, false
 end
 
 local function FormatClock(sec)
@@ -718,7 +769,7 @@ local function UpdateSecureDEButton()
         return
     end
 
-    if SalvagerTrackerDB.deRequireBuff and not SafeHasSalvagerBuff() then
+    if deState.IsBatchSessionActive() and SalvagerTrackerDB.deRequireBuff and not SafeHasSalvagerBuff() then
         DisarmButton(btn)
         deState.armed = nil
         btn:SetText("No Arcane Salvager buff")
@@ -880,7 +931,13 @@ local ScheduleNextMailStep
 local StepWindDownLoot
 
 local function IsMailStoppedForWindDown()
-    local hasBuff = SafeHasSalvagerBuff()
+    if not deState.IsBatchSessionActive() then
+        return false, nil
+    end
+    local hasBuff, aurasUnreadable = SafeHasSalvagerBuff()
+    if aurasUnreadable then
+        return mailState.windDownStopped and true or false, nil
+    end
     local rem = hasBuff and SafeGetSalvagerBuffRemaining() or nil
     if hasBuff and rem ~= nil and rem <= MAIL_STOP_REMAINING_SEC then
         return true, rem
@@ -895,7 +952,23 @@ local function ClearWindDownStatusNote()
 end
 
 local function CheckMailBuffState()
-    local hasBuff = SafeHasSalvagerBuff()
+    if not deState.IsBatchSessionActive() then
+        local changed = mailState.windDown or mailState.windDownAlerted or mailState.windDownStopped or mailState.buffExpiredStopped
+        if changed then
+            mailState.windDown = false
+            mailState.windDownAlerted = false
+            mailState.windDownStopped = false
+            mailState.buffExpiredStopped = false
+            mailState.lastWindDownSec = nil
+            ClearWindDownStatusNote()
+            if RefreshMailUI then RefreshMailUI() end
+        end
+        return false
+    end
+    local hasBuff, aurasUnreadable = SafeHasSalvagerBuff()
+    if aurasUnreadable then
+        return false
+    end
     local rem = hasBuff and SafeGetSalvagerBuffRemaining() or nil
 
     -- Buff dropped or expired: reset wind-down pause flags cleanly
@@ -983,6 +1056,11 @@ StepWindDownLoot = function()
         StopBulkMail(nil, false)
         return
     end
+    if not deState.IsBatchSessionActive() then
+        mailState.windDown = false
+        ScheduleNextMailStep(0.15)
+        return
+    end
     if CheckMailBuffState() then return end
 
     local stopWindDown, rem = IsMailStoppedForWindDown()
@@ -993,8 +1071,8 @@ StepWindDownLoot = function()
         return
     end
 
-    local hasBuff = SafeHasSalvagerBuff()
-    if not hasBuff or rem == nil then
+    local hasBuff, aurasUnreadable = SafeHasSalvagerBuff()
+    if not hasBuff or aurasUnreadable or rem == nil then
         if RefreshMailUI then RefreshMailUI() end
         return
     end
@@ -1051,6 +1129,11 @@ local function StepBulkMailLoot()
     if not mailState.running then return end
     if not mailState.open or not (MailFrame and MailFrame:IsShown()) then
         StopBulkMail(nil, false)
+        return
+    end
+    if not deState.IsBatchSessionActive() then
+        mailState.windDown = false
+        ScheduleNextMailStep(0.15)
         return
     end
     if CheckMailBuffState() then return end
@@ -1343,7 +1426,7 @@ do
             DisarmButton(self)
             return
         end
-        if SalvagerTrackerDB.deRequireBuff and not SafeHasSalvagerBuff() then
+        if deState.IsBatchSessionActive() and SalvagerTrackerDB.deRequireBuff and not SafeHasSalvagerBuff() then
             DisarmButton(self)
             return
         end
@@ -1691,31 +1774,40 @@ do
         if SalvagerTrackerDB and SalvagerTrackerDB.deScrollToDE then
             UpdateScrollBinding()
         end
-        if mailState.open or mailState.running or mailState.windDownAlerted or mailState.windDownStopped then
-            CheckMailBuffState()
-            if mailState.open and mailState.windDownStopped and ui.mailStatusText then
-                local _, remStop = IsMailStoppedForWindDown()
-                if remStop ~= nil then
-                    local secLeft = math.max(0, math.ceil(remStop))
-                    if secLeft ~= mailState.lastWindDownSec then
-                        mailState.lastWindDownSec = secLeft
-                        ui.mailStatusText:SetText(string.format("|cffff6600Mail stopped (wind-down: %ds left)|r", secLeft))
+        if deState.IsBatchSessionActive() then
+            if mailState.open or mailState.running then
+                CheckMailBuffState()
+                if mailState.open and mailState.windDownStopped and ui.mailStatusText then
+                    local _, remStop = IsMailStoppedForWindDown()
+                    if remStop ~= nil then
+                        local secLeft = math.max(0, math.ceil(remStop))
+                        if secLeft ~= mailState.lastWindDownSec then
+                            mailState.lastWindDownSec = secLeft
+                            ui.mailStatusText:SetText(string.format("|cffff6600Mail stopped (wind-down: %ds left)|r", secLeft))
+                        end
                     end
                 end
             end
-        end
-        -- Refresh Salvager buff countdown header cleanly
-        local hasBuff = SafeHasSalvagerBuff()
-        local rem = hasBuff and SafeGetSalvagerBuffRemaining() or nil
-        if hasBuff then
-            if rem ~= nil then
-                local col = (rem <= BUFF_CUTOFF_SEC) and "|cffffaa00" or "|cff00ff00"
-                buffStatusFS:SetText(string.format("%sSalvager Buff: %s ACTIVE|r", col, FormatClock(rem)))
+            -- Refresh Salvager buff countdown header cleanly
+            local hasBuff, aurasUnreadable = SafeHasSalvagerBuff()
+            local rem = hasBuff and SafeGetSalvagerBuffRemaining() or nil
+            if hasBuff then
+                if rem ~= nil then
+                    local col = (rem <= BUFF_CUTOFF_SEC) and "|cffffaa00" or "|cff00ff00"
+                    buffStatusFS:SetText(string.format("%sSalvager Buff: %s ACTIVE|r", col, FormatClock(rem)))
+                else
+                    buffStatusFS:SetText("|cff00ff00Salvager Buff: ACTIVE|r")
+                end
+            elseif aurasUnreadable then
+                buffStatusFS:SetText("|cffffaa00Salvager Buff: Restricted|r")
             else
-                buffStatusFS:SetText("|cff00ff00Salvager Buff: ACTIVE|r")
+                buffStatusFS:SetText("|cffff3333Salvager Buff: MISSING|r")
             end
         else
-            buffStatusFS:SetText("|cffff3333Salvager Buff: MISSING|r")
+            if mailState.windDown or mailState.windDownAlerted or mailState.windDownStopped or mailState.buffExpiredStopped then
+                CheckMailBuffState()
+            end
+            buffStatusFS:SetText("|cff888888Salvager Buff: Batch off|r")
         end
     end)
 end
@@ -1727,18 +1819,24 @@ RefreshDEUI = function()
     if ui.buffLockCheck then ui.buffLockCheck:SetChecked(SalvagerTrackerDB.deRequireBuff) end
     if ui.scrollCheck then ui.scrollCheck:SetChecked(SalvagerTrackerDB.deScrollToDE) end
 
-    local hasBuff = SafeHasSalvagerBuff()
-    local rem = hasBuff and SafeGetSalvagerBuffRemaining() or nil
     if ui.buffStatusText then
-        if hasBuff then
-            if rem ~= nil then
-                local col = (rem <= BUFF_CUTOFF_SEC) and "|cffffaa00" or "|cff00ff00"
-                ui.buffStatusText:SetText(string.format("%sSalvager Buff: %s ACTIVE|r", col, FormatClock(rem)))
-            else
-                ui.buffStatusText:SetText("|cff00ff00Salvager Buff: ACTIVE|r")
-            end
+        if not deState.IsBatchSessionActive() then
+            ui.buffStatusText:SetText("|cff888888Salvager Buff: Batch off|r")
         else
-            ui.buffStatusText:SetText("|cffff3333Salvager Buff: MISSING|r")
+            local hasBuff, aurasUnreadable = SafeHasSalvagerBuff()
+            local rem = hasBuff and SafeGetSalvagerBuffRemaining() or nil
+            if hasBuff then
+                if rem ~= nil then
+                    local col = (rem <= BUFF_CUTOFF_SEC) and "|cffffaa00" or "|cff00ff00"
+                    ui.buffStatusText:SetText(string.format("%sSalvager Buff: %s ACTIVE|r", col, FormatClock(rem)))
+                else
+                    ui.buffStatusText:SetText("|cff00ff00Salvager Buff: ACTIVE|r")
+                end
+            elseif aurasUnreadable then
+                ui.buffStatusText:SetText("|cffffaa00Salvager Buff: Restricted|r")
+            else
+                ui.buffStatusText:SetText("|cffff3333Salvager Buff: MISSING|r")
+            end
         end
     end
 
@@ -1876,7 +1974,7 @@ local deEventFrame = CreateFrame("Frame")
 
 SyncMailWatch = function()
     if not deEventFrame then return end
-    local active = (mailState.open or mailState.running or mailState.windDownAlerted or mailState.windDownStopped) and true or false
+    local active = deState.IsBatchSessionActive() and (mailState.open or mailState.running) and true or false
     if active then
         if not deEventFrame:GetScript("OnUpdate") then
             local accum = 0
@@ -1884,11 +1982,12 @@ SyncMailWatch = function()
                 accum = accum + (elapsed or 0)
                 if accum < 0.25 then return end
                 accum = 0
-                if not (ui.frame and ui.frame:IsShown()) then
-                    CheckMailBuffState()
-                end
-                if not (mailState.open or mailState.running or mailState.windDownAlerted or mailState.windDownStopped) then
+                if not (deState.IsBatchSessionActive() and (mailState.open or mailState.running)) then
                     deEventFrame:SetScript("OnUpdate", nil)
+                    return
+                end
+                if not (ui.frame and ui.frame:IsShown()) and not InCombat() then
+                    CheckMailBuffState()
                 end
             end)
         end
@@ -1939,8 +2038,10 @@ deEventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
     elseif event == "PLAYER_ENTERING_WORLD" then
         if C_Timer and C_Timer.After then
             C_Timer.After(1.0, function()
-                ScanDisenchantQueue()
-                RefreshDEUI()
+                if (ui.frame and ui.frame:IsShown()) or mailState.open or mailState.running then
+                    ScanDisenchantQueue()
+                    RefreshDEUI()
+                end
             end)
         end
 
@@ -1958,13 +2059,17 @@ deEventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
 
     elseif event == "PLAYER_REGEN_ENABLED" then
         deState.fighting = false
-        ScanDisenchantQueue()
-        RefreshDEUI()
+        if (ui.frame and ui.frame:IsShown()) or mailState.open or mailState.running then
+            ScanDisenchantQueue()
+            RefreshDEUI()
+        end
         UpdateScrollBinding()
 
     elseif event == "BAG_UPDATE_DELAYED" or event == "ITEM_LOCK_CHANGED" or event == "PLAYER_EQUIPMENT_CHANGED" then
-        ScanDisenchantQueue()
-        RefreshDEUI()
+        if (ui.frame and ui.frame:IsShown()) or mailState.open or mailState.running then
+            ScanDisenchantQueue()
+            RefreshDEUI()
+        end
         if mailState.open then
             CheckMailBuffState()
             if event == "BAG_UPDATE_DELAYED" and mailState.running and mailState.windDown and not IsMailStoppedForWindDown() then
@@ -1983,8 +2088,8 @@ deEventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         end
 
     elseif event == "UNIT_AURA" then
-        if arg1 == "player" then
-            if mailState.open or mailState.running or mailState.windDownAlerted or mailState.windDownStopped then
+        if arg1 == "player" and deState.IsBatchSessionActive() then
+            if mailState.open or mailState.running then
                 CheckMailBuffState()
             end
             if ui.frame and ui.frame:IsShown() then
@@ -2010,15 +2115,19 @@ deEventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
                     deState.preferredGuid = nil
                 end
             end
-            ScanDisenchantQueue()
-            RefreshDEUI()
+            if (ui.frame and ui.frame:IsShown()) or mailState.open or mailState.running then
+                ScanDisenchantQueue()
+                RefreshDEUI()
+            end
             if mailState.open and mailState.running and mailState.windDown then
                 StepWindDownLoot()
             end
             if C_Timer and C_Timer.After then
                 C_Timer.After(0.2, function()
-                    ScanDisenchantQueue()
-                    RefreshDEUI()
+                    if (ui.frame and ui.frame:IsShown()) or mailState.open or mailState.running then
+                        ScanDisenchantQueue()
+                        RefreshDEUI()
+                    end
                     if mailState.open and mailState.running and mailState.windDown then
                         StepWindDownLoot()
                     end
@@ -2030,8 +2139,10 @@ deEventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         or event == "UNIT_SPELLCAST_FAILED_QUIET" or event == "UNIT_SPELLCAST_INTERRUPTED" then
         if deState.casting or IsPlayerDisenchantEvent(arg1, arg3) then
             deState.casting = false
-            ScanDisenchantQueue()
-            RefreshDEUI()
+            if (ui.frame and ui.frame:IsShown()) or mailState.open or mailState.running then
+                ScanDisenchantQueue()
+                RefreshDEUI()
+            end
         end
 
     elseif event == "UI_ERROR_MESSAGE" then
@@ -2065,6 +2176,7 @@ deEventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
 
     elseif event == "MAIL_CLOSED" then
         mailState.open = false
+        mailState.windDownAlerted = false
         mailState.windDownStopped = false
         mailState.lastWindDownSec = nil
         StopBulkMail(nil, false)
@@ -2092,4 +2204,19 @@ if ns and ns.sniperHooks then
             RefreshDEUI()
         end
     end)
+end
+
+function ns.OnBatchSessionChanged()
+    CheckMailBuffState()
+    if SyncMailWatch then
+        SyncMailWatch()
+    end
+    if ui.frame and ui.frame:IsShown() then
+        ScanDisenchantQueue()
+        UpdateSecureDEButton()
+        RefreshDEUI()
+        RefreshMailUI()
+    elseif mailState.open then
+        RefreshMailUI()
+    end
 end

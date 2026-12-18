@@ -2,6 +2,13 @@
 
 All notable changes to **Salvager Tracker** (`Arcane Salvager Tracker`) will be documented in this file.
 
+## v4.3.2 (2026-12-18)
+
+- **Scroll-to-Combine (`SalvagerTracker.lua`):** Added mouse-wheel support to the **Combine Lesser Essences** popup using a reusable secure button (`SalvagerTrackerCombineScrollBtn`) and temporary override bindings while hovering out of combat (excluding `Close` and `Dismiss`), converting the top visible stack (`3 Lesser -> 1 Greater`) per scroll tick.
+- **Bank Transfer Auto-Hide (`SalvagerTracker.lua`):** Updated **DE Mats & Bank Transfer** (`Move to Bank` and `Take Sell Mats`) to lock buttons (`Moving...`) during paced moves, wait for `BAG_UPDATE_DELAYED` / bank-slot events (with a `0.25s` fallback) to settle, refresh the bank cache and **Market Prices** UI, and automatically hide the popup on a single click once `0` items remain (or resize to show only what is left).
+- **Secret-Aura Guards (`SalvagerTracker.lua`, `Disenchant.lua`):** Guarded Arcane Salvager aura lookups with `C_Secrets.ShouldAurasBeSecret()`, `pcall`, and `issecretvalue` checks across `HasSalvagerBuff()`, `GetSalvagerBuffRemaining()`, and `Disenchant.lua`'s fallback helper to prevent `GetBuffDataByIndex()` Lua errors when auras turn restricted (e.g., quest items or instances). Displays `Salvager Buff: Restricted` instead of triggering false missing-buff alarms, timer resets, or mail-stop warnings.
+- **Batch-Only Buff Detection & Polling Fix (`SalvagerTracker.lua`, `Disenchant.lua`):** Restricted Arcane Salvager buff checks, missing-buff alarms, `deRequireBuff` locking, and mailbox wind-down checks to active **Batch Sessions** (plus explicit `Start Batch` / toggle clicks), showing `Salvager Buff: Batch off` outside a batch. Cleared stale wind-down alert state on `MAIL_CLOSED` and gated background DE queue/mail polling so idle gameplay triggers zero aura queries.
+
 ## v4.3.1 (2026-12-18)
 
 - **In-Game Guide (`Guide.lua`):** Added a scrollable **Guide** window (`SalvagerTrackerGuideFrame`, 560 x 440, Escape-to-close) with 5 section tabs (`Quick Start`, `Prices`, `DE / Mail`, `Batch & Bank`, `Commands`) and an `Open DE / Mail` footer button. Open it from the new bottom-right **Guide** button on the **Market Prices** tab or via `/st guide` (`/st help`).
