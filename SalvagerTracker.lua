@@ -9,7 +9,7 @@ local function GetAddonVersion()
     elseif GetAddOnMetadata then
         ver = GetAddOnMetadata(ADDON_NAME, "Version")
     end
-    return (type(ver) == "string" and ver ~= "") and ver or "4.2.1"
+    return (type(ver) == "string" and ver ~= "") and ver or "4.3.1"
 end
 
 local ADDON_VERSION = GetAddonVersion()
@@ -671,7 +671,7 @@ local function HasSalvagerBuff()
         else
             break
         end
-        if type(name) == "string" then
+        if type(name) == "string" and not (issecretvalue and issecretvalue(name)) then
             local lower = name:lower()
             if lower:find("boosted disenchanting", 1, true) or lower:find("arcane salvager", 1, true) then
                 return true
@@ -1232,10 +1232,36 @@ end)
 
 local bottomHint = sniperPanel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 bottomHint:SetPoint("BOTTOMLEFT", 4, 2)
-bottomHint:SetText("Commands: /st low 85 | /st high 120 | /st target <name> <silver|clear>   •   Sound alerts on >= High% for mats in bags/bank.")
+bottomHint:SetWidth(694)
+bottomHint:SetJustifyH("LEFT")
+if bottomHint.SetWordWrap then bottomHint:SetWordWrap(false) end
+bottomHint:SetText("/st low 85 | /st high 120 | /st target <name> <silver|clear>  •  Alerts >= High% (bags/bank)")
+
+do
+    local guideBtn = CreateFrame("Button", nil, sniperPanel, "UIPanelButtonTemplate")
+    guideBtn:SetSize(58, 24)
+    guideBtn:SetPoint("BOTTOMRIGHT", sniperPanel, "BOTTOMRIGHT", -4, 4)
+    guideBtn:SetText("Guide")
+    guideBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOPLEFT")
+        GameTooltip:SetText("In-Game Guide", 1, 1, 1)
+        GameTooltip:AddLine("Open the step-by-step Salvager Tracker guide (/st guide).", 1, 0.82, 0, true)
+        GameTooltip:Show()
+    end)
+    guideBtn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+    guideBtn:SetScript("OnClick", function()
+        if ns.ToggleGuideFrame then
+            ns.ToggleGuideFrame()
+        else
+            print("|cffff4444[SalvagerTracker]|r Guide module is not loaded.")
+        end
+    end)
+end
 
 local bankAlertText = sniperPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-bankAlertText:SetPoint("BOTTOMLEFT", bottomHint, "TOPLEFT", 0, 8)
+bankAlertText:SetPoint("BOTTOMLEFT", 4, 32)
 bankAlertText:SetWidth(756)
 bankAlertText:SetJustifyH("LEFT")
 bankAlertText:Hide()
@@ -2135,6 +2161,7 @@ OpenPriceGraph = function(itemID, matName, matColor)
     RefreshPriceGraph()
 end
 
+local UpdateSniperUI
 ------------------------------------------------------------
 -- 3E. DE Mats & Bank Transfer Popup (Deposit + Sell-Mat Withdraw)
 ------------------------------------------------------------
@@ -2519,7 +2546,8 @@ do
                     row:ClearAllPoints()
                     row:SetPoint("TOPLEFT", 16, y)
                     row.chk:SetChecked(bmState.selected[grp.id] and true or false)
-                    row.lbl:SetText(string.format("%s%dx %s|r |cff00ff00(+%d%%)|r", grp.color, grp.totalCount, grp.name, grp.abovePct))
+                    local pctLabel = (grp.abovePct and grp.abovePct > 0) and ("+" .. grp.abovePct .. "%") or "+<1%"
+                    row.lbl:SetText(string.format("%s%dx %s|r |cff00ff00(%s)|r", grp.color, grp.totalCount, grp.name, pctLabel))
                     row:Show()
                     y = y - 22
                 else
@@ -3286,7 +3314,7 @@ timerTicker:SetScript("OnUpdate", function(_, dt)
     end
 end)
 
-local function UpdateSniperUI(allowSpikeAlert)
+UpdateSniperUI = function(allowSpikeAlert)
     EnsureDB()
     activePriceSource = "None"
     activeBaselineSource = "Rolling Avg"
@@ -3316,7 +3344,8 @@ local function UpdateSniperUI(allowSpikeAlert)
                 local _, _, bankOwned = GetOwnedMatCounts(row.id)
                 if bankOwned > 0 then
                     row.bankSellAlert = { bankCount = bankOwned, abovePct = abovePct }
-                    table.insert(bankSellAlerts, string.format("%dx %s (+%d%%)", bankOwned, row.name, abovePct))
+                    local pctLabel = (abovePct > 0) and ("+" .. abovePct .. "%") or "+<1%"
+                    table.insert(bankSellAlerts, string.format("%dx %s (%s)", bankOwned, row.name, pctLabel))
                 end
             end
 
@@ -4118,7 +4147,11 @@ do
                 GameTooltip:SetOwner(self, "ANCHOR_TOP")
                 GameTooltip:SetText("Salvager Tracker", 1, 1, 1)
                 GameTooltip:AddLine("Left-Click: Toggle Tracker", 0.9, 0.9, 0.9)
-                if type(ns.onAHButtonRightClick) ~= "function" and ns.StartMatScan then
+                if type(ns.onAHButtonRightClick) == "function" then
+                    if type(ns.onAHButtonRightClickLabel) == "string" and ns.onAHButtonRightClickLabel ~= "" then
+                        GameTooltip:AddLine("Right-Click: " .. ns.onAHButtonRightClickLabel, 0.25, 0.9, 0.9)
+                    end
+                elseif ns.StartMatScan then
                     GameTooltip:AddLine("Right-Click: Scan Mat Prices", 0.25, 0.9, 0.9)
                 end
                 GameTooltip:AddLine("Drag: Move button", 0.65, 0.65, 0.65)
@@ -4521,13 +4554,15 @@ frame:SetScript("OnEvent", function(self, event, ...)
         UpdateSniperUI(false)
         UpdateSessionUI()
         UpdateHistoryUI()
-        print("|cff00ff00[SalvagerTracker]|r v" .. ADDON_VERSION .. " loaded. Type |cffffd700/st|r to open.")
+        print("|cff00ff00[SalvagerTracker]|r v" .. ADDON_VERSION .. " loaded. Type |cffffd700/st|r to open or |cffffd700/st guide|r for help.")
 
         local loginBankAlerts = {}
         for _, row in ipairs(matRows) do
             local alert = row.bankSellAlert
             if alert and (alert.bankCount or 0) > 0 then
-                table.insert(loginBankAlerts, string.format("%dx %s (+%d%%)", alert.bankCount, row.name, alert.abovePct or 0))
+                local pctVal = alert.abovePct or 0
+                local pctLabel = (pctVal > 0) and ("+" .. pctVal .. "%") or "+<1%"
+                table.insert(loginBankAlerts, string.format("%dx %s (%s)", alert.bankCount, row.name, pctLabel))
             end
         end
         if #loginBankAlerts > 0 then
@@ -4875,6 +4910,14 @@ SlashCmdList["SALVAGERTRACKER"] = function(msg)
             ns.ToggleDEFrame()
         else
             print("|cffff4444[SalvagerTracker]|r DE / Mail module is not loaded.")
+        end
+        return
+
+    elseif cmd == "guide" or cmd == "help" then
+        if ns.ToggleGuideFrame then
+            ns.ToggleGuideFrame()
+        else
+            print("|cffff4444[SalvagerTracker]|r Guide module is not loaded.")
         end
         return
 

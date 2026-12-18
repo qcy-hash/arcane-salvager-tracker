@@ -856,6 +856,8 @@ local function CancelMailTimer()
     end
 end
 
+local SyncMailWatch
+
 local function StopBulkMail(reasonNote, triggerAlert)
     CancelMailTimer()
     mailState.running = false
@@ -870,6 +872,7 @@ local function StopBulkMail(reasonNote, triggerAlert)
     if triggerAlert then
         SafePlayAlert()
     end
+    if SyncMailWatch then SyncMailWatch() end
     if RefreshMailUI then RefreshMailUI() end
 end
 
@@ -1636,6 +1639,7 @@ do
         mailState.running = true
         mailState.pausedFull = false
         mailState.waitingUpdate = false
+        if SyncMailWatch then SyncMailWatch() end
         if CheckMailBuffState() then return end
         RefreshMailUI()
         StepBulkMailLoot()
@@ -1869,6 +1873,31 @@ local function IsPlayerDisenchantEvent(unit, spellID)
 end
 
 local deEventFrame = CreateFrame("Frame")
+
+SyncMailWatch = function()
+    if not deEventFrame then return end
+    local active = (mailState.open or mailState.running or mailState.windDownAlerted or mailState.windDownStopped) and true or false
+    if active then
+        if not deEventFrame:GetScript("OnUpdate") then
+            local accum = 0
+            deEventFrame:SetScript("OnUpdate", function(_, elapsed)
+                accum = accum + (elapsed or 0)
+                if accum < 0.25 then return end
+                accum = 0
+                if not (ui.frame and ui.frame:IsShown()) then
+                    CheckMailBuffState()
+                end
+                if not (mailState.open or mailState.running or mailState.windDownAlerted or mailState.windDownStopped) then
+                    deEventFrame:SetScript("OnUpdate", nil)
+                end
+            end)
+        end
+    else
+        if deEventFrame:GetScript("OnUpdate") then
+            deEventFrame:SetScript("OnUpdate", nil)
+        end
+    end
+end
 for _, ev in ipairs({
     "PLAYER_LOGIN",
     "PLAYER_ENTERING_WORLD",
@@ -2030,6 +2059,7 @@ deEventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         mailState.windDownStopped = false
         mailState.lastWindDownSec = nil
         mailState.statusNote = nil
+        if SyncMailWatch then SyncMailWatch() end
         CheckMailBuffState()
         RefreshMailUI()
 
@@ -2038,6 +2068,7 @@ deEventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         mailState.windDownStopped = false
         mailState.lastWindDownSec = nil
         StopBulkMail(nil, false)
+        if SyncMailWatch then SyncMailWatch() end
 
     elseif event == "MAIL_INBOX_UPDATE" then
         if mailState.open then

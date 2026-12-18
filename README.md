@@ -6,11 +6,12 @@ A lightweight World of Warcraft Forever addon for tracking disenchanting session
 
 ## Market Prices & Built-In AH Mat Scanner
 
-- **Built-in `Scan Mats` Scanner:** Scans all 24 enchanting materials directly at the Auction House with no external addons required. Uses a **lowest-10% average** (ignoring single-unit bait auctions) to keep prices accurate, and automatically falls back to **Auctionator** or **TSM** if you haven't scanned recently.
-- Compares live prices against **TSM `dbmarket`** (or a built-in rolling average if you don't use TSM).
+- **Built-in `Scan Mats` Scanner:** Scans all 24 enchanting materials directly at the Auction House with no external addons required. Uses a **lowest-10% average** (ignoring single-unit bait auctions) to keep prices accurate, and automatically falls back to **Auctionator** or **TSM** if you haven't scanned recently. Also adds a floating, draggable **Salvager Tracker** button docked to the Auction House frame (Left-Click toggles the tracker, Right-Click starts/stops `Scan Mats`) and a 1-hour pulsing gold stale-price glow on `Scan Mats`.
+- Compares live prices against **TSM `dbmarket`** (or a built-in rolling average if you don't use TSM), and hovering any material row shows its baseline price, source, and `% vs. Baseline` delta.
 - Flags dips and spikes with **`[HOLD]`** (default `<= 85%`) and **`[SELL!]`** (default `>= 120%`), with optional sound alerts when mats in your bags or bank hit your sell threshold.
 - Shows live **Arcane Salvager craft cost** (`2x Vision Dust + 1x Lesser Nether Essence`) and total **Banked Mats Value** (both gross and post-5% AH cut), plus bank sell reminders when banked mats are priced above baseline.
 - Click any material in the list to open its **Price History Graph** (`7 days`, `30 days`, or `All`) with Auctionator history backfill and a baseline reference line.
+- Click the **Guide** button in the bottom-right of the Market Prices tab (or type `/st guide`) to open the in-game tabbed reference guide.
 
 ---
 
@@ -54,9 +55,11 @@ Open the standalone disenchanting and mail panel via the **DE / Mail** button or
 
 - `/st` or `/salvager` — Open or close the main window
 - `/st de` — Open or close the **DE Queue & AH Mail** window
+- `/st guide` (or `/st help`) — Open or close the in-game **Guide** window
 - `/st low <percent>` — Set the `[HOLD]` threshold (default: `85`)
 - `/st high <percent>` — Set the `[SELL!]` threshold and sound alert (default: `120`)
 - `/st target <name> <silver|clear>` — Set or clear a custom target price for a specific material
+- `/st debug` — Print live session, bag gear, mail queue, DE queue, and history diagnostics to chat
 
 ---
 

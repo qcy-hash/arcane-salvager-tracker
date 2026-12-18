@@ -2,6 +2,14 @@
 
 All notable changes to **Salvager Tracker** (`Arcane Salvager Tracker`) will be documented in this file.
 
+## v4.3.1 (2026-12-18)
+
+- **In-Game Guide (`Guide.lua`):** Added a scrollable **Guide** window (`SalvagerTrackerGuideFrame`, 560 x 440, Escape-to-close) with 5 section tabs (`Quick Start`, `Prices`, `DE / Mail`, `Batch & Bank`, `Commands`) and an `Open DE / Mail` footer button. Open it from the new bottom-right **Guide** button on the **Market Prices** tab or via `/st guide` (`/st help`).
+- **Removed `GETTING_STARTED.txt`:** Replaced the standalone root text file with the in-game Guide and removed it from the addon package.
+- **Bank Transfer Fix (`SalvagerTracker.lua`):** Fixed a Lua 5.1 forward-local bug (`UpdateSniperUI`) that could throw a `nil` error when clicking **Move to Bank** or **Take Sell Mats** with the main window open.
+- **DE / Mail & Buff Guards (`Disenchant.lua`, `SalvagerTracker.lua`):** Added a throttled background mail watcher (`SyncMailWatch`) so the 10-second wind-down cutoff and buff-expiry stop still fire when the **DE / Mail** window is hidden while the mailbox is open, and added a secret-value guard (`issecretvalue`) inside `HasSalvagerBuff()`.
+- **UI & Docs Polish:** Formatted sub-1% bank sell premiums as `(+<1%)` instead of `(+0%)` in the sell reminder banner, login alert, and bank withdrawal list; shortened the Market Prices footer hint to fit the **Guide** button cleanly; updated the login chat banner to mention `/st guide`; and updated `README.md` with the floating AH launcher button, 1-hour stale-price glow, baseline hover tooltip, **Guide** button, `/st guide`, and `/st debug`.
+
 ## v4.2.1 (2026-12-18)
 
 - **Market Prices Tooltip Baseline:** Hovering any material row on the **Market Prices** tab now displays its baseline price (with source label such as `TSM dbmarket`, `Rolling Avg`, or `Custom`) and the signed percentage difference vs. the current AH price (or `Baseline: N/A` when unavailable).
