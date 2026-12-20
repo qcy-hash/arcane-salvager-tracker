@@ -1,6 +1,17 @@
 # Changelog
 
-All notable changes to **Salvager Tracker** (`Arcane Salvager Tracker`) will be documented in this file.
+All notable changes to **Disenchanting Suite** (formerly **Arcane Salvager Tracker**) will be documented in this file.
+
+## v5.0.1 (2026-12-20)
+
+- **Disenchanting Suite Rebrand:** Updated `.toc` title, main window header, draggable AH launcher button (dynamic width), Guide header/text, and 48 `[Disenchanting Suite]` chat prefixes (folder, `SalvagerTracker.toc`, `SalvagerTrackerDB`, and `Arcane Salvager` buff/timer/craft-cost names preserved).
+- **Slash Command Aliases:** Added `/ds` and `/desuite` alongside `/st` and `/salvager` (plus `/dsa` and `/dsah` alongside `/sta` for Auctioning).
+- **DE Suite Auctioning (`Auctioning.lua`):** Included as a public module with `POST` (in-bag DE mats, `MATCH`/`-1c`, baseline floor toggle, holds/auto-hold, Scroll-to-Post, 2-line value summary) and `CANCEL` (Cancel Log, All Auctions with pending-mail sold totals, Scroll-to-Cancel); removed unused `Reset Ledger` / `db.ledger` tracking in favor of visit-scoped cancels; added AH lock coordination with `Scan Mats`, proper `empty` commodity handling, API-only deposit caching, EditBox Escape/double-commit fixes, and AH-close state resets.
+- **In-Game Guide (`Guide.lua`):** Added the 6th **Auctioning** help tab (resized all 6 tabs to fit cleanly across `560px`), fixed escaped pipes on `/st target`, and updated **Commands** with all new aliases.
+- **Bag Space Full Warnings (`Disenchant.lua`):** Added floating banner, raid-warning flash, throttled chime, and `bagFullStrip` anchored cleanly below `listBg` (combat-safe height toggle `492` -> `518`, all 8 rows visible); narrowed `ERR_INV_FULL` trigger, removed redundant `keepPlus` mail step, and trimmed idle `CountWaitingBoughtMail()` scans.
+- **Magic Essences (`SalvagerTracker.lua`):** Added Lesser (`10938`) and Greater (`10939`) Magic Essences to `MATS`, `MAT_NAMES`, `LESSER_TO_GREATER`, and `LESSER_ESSENCE_LIST`.
+- **Enchanting Material Item Tooltips (`SalvagerTracker.lua`):** Added compact **Disenchanting Suite** item tooltip lines (`Baseline` + source and `AH Mat Scan` / `Price vs. Base` with `%` delta or `[HOLD]` / `[SELL!]` tag) for `MAT_NAMES[itemID]` materials with `ns.matTooltipHooks` extensibility.
+- **Scanner, UI & Safety Fixes (`SalvagerTracker.lua`, `Disenchant.lua`):** Fixed `matScan` throttle-drop retry handling via `IsThrottledMessageSystemReady()`, tallied primary footer source labels instead of overwriting per row, added `Escape`-to-close on `SalvagerTrackerMainFrame` and `SalvagerTrackerExportFrame`, tightened `CHAT_MSG_LOOT` quantity parsing, and captured `:match()` strings into locals before `tonumber()`.
 
 ## v4.3.2 (2026-12-18)
 

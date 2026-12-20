@@ -9,7 +9,7 @@ local function GetAddonVersion()
     elseif GetAddOnMetadata then
         ver = GetAddOnMetadata(ADDON_NAME, "Version")
     end
-    return (type(ver) == "string" and ver ~= "") and ver or "4.3.2"
+    return (type(ver) == "string" and ver ~= "") and ver or "5.0.1"
 end
 
 local GUIDE_VERSION = GetAddonVersion()
@@ -20,11 +20,11 @@ local GUIDE_SECTIONS = {
         label = "Quick Start",
         body =
 [[|cffffd1001. Overview|r
-|cffffffffArcane Salvager Tracker is a standalone addon for scanning live enchanting material prices at the Auction House, spotting [HOLD] and [SELL!] market opportunities, automating Uncommon gear disenchanting and AH mail looting, timing 15-minute Arcane Salvager batches, tracking real profit, and transferring banked mats.|r
+|cffffffffDisenchanting Suite (formerly Arcane Salvager Tracker) is a standalone addon for scanning live enchanting material prices at the Auction House, spotting [HOLD] and [SELL!] market opportunities, automating Uncommon gear disenchanting and AH mail looting, timing 15-minute Arcane Salvager batches, tracking real profit, and transferring banked mats.|r
 
 |cffffd1002. Three-Step Setup|r
 |cff00ff00Step 1 — Open the Window|r
-Type |cffffd700/st|r or |cffffd700/salvager|r in chat (or |cffffd700Left-Click|r the floating |cffffffffSalvager Tracker|r button docked to the Auction House frame) to open or close the main tracker.
+Type |cffffd700/ds|r (or |cffffd700/st|r, |cffffd700/salvager|r, |cffffd700/desuite|r) in chat (or |cffffd700Left-Click|r the floating |cffffffffDisenchanting Suite|r button docked to the Auction House frame) to open or close the main tracker.
 
 |cff00ff00Step 2 — Scan Live Material Prices (Scan Mats)|r
 Open the Auction House and click |cffffd700Scan Mats|r in the top-right corner (or |cffffd700Right-Click|r the floating AH launcher button). This queries all 24 enchanting materials directly on the AH, populates Market Prices, feeds craft costs, and records price history.
@@ -34,7 +34,7 @@ Open the Auction House and click |cffffd700Scan Mats|r in the top-right corner (
 Open your Bank (and Reagent Bank if available) once so Salvager Tracker caches your stored materials for |cffffffffBanked Mats Value|r, |cff00ff00BANK SELL REMINDER|r alerts, and two-way bank transfers.
 
 |cffffd1003. Floating AH Launcher Button|r
-When the Auction House frame opens, a draggable |cffffffffSalvager Tracker|r button docks along its edge (drag to move; position saves automatically):
+When the Auction House frame opens, a draggable |cffffffffDisenchanting Suite|r button docks along its edge (drag to move; position saves automatically):
   • |cffffd700Left-Click|r: Toggle the main Salvager Tracker window
   • |cffffd700Right-Click|r: Start or stop |cffffffffScan Mats|r
 
@@ -121,18 +121,52 @@ Opening your Bank automatically pops up |cffffffffDE Mats & Bank Transfer|r when
   • |cff00ff00Ready to Sell in Bank|r: Lists |cff00ff00BANK SELL REMINDER|r mats in your bank/reagent bank with per-item checkboxes and paced |cffffd700Take Sell Mats|r withdrawal (checks free bag slots and partial-stack merges automatically).]]
     },
     {
+        id = "auctioning",
+        label = "Auctioning",
+        body =
+[[|cffffd100Opening DE Suite Auctioning|r
+Click the |cffffd700Auctioning|r button docked along the top-right edge of the Auction House frame, or use |cffffd700/dsa|r (aliases |cffffd700/dsah|r or |cffffd700/sta|r). All posting and canceling actions require a hardware click or scroll.
+
+|cffffd100POST Tab (In-Bag DE Materials)|r
+Scans and posts enchanting materials currently in your bags (never touches banked mats).
+  • |cffffd700Scan / Refresh|r: Fetches live AH commodity prices for your in-bag mats and loads your active owned listings.
+  • |cffffd700Duration (2h / 8h / 24h)|r: Sets the posting duration for POST rows.
+  • |cffffd700Mode (MATCH / -1c)|r: Global POST pricing mode across all POST rows. |cffffffffMATCH|r matches the lowest competitor price (LIFO); |cffffffff-1c|r undercuts by 1 copper (never undercutting your own listings).
+  • |cffffd700Floor (ON / OFF)|r: When ON, blocks posting if the lowest price falls below the baseline floor percentage. When OFF, warns with |cffffb84d< base|r while still letting you post.
+  • |cffffd700Scroll: ON / OFF|r: Lets you spin the mouse wheel over the window (out of combat) to trigger |cffffffffPOST NEXT|r. Hovering tabs, toolbar buttons, Qty boxes, or Max automatically disables wheel-posting.
+  • |cffffd700Summary Strip|r: Line 1 shows total |cffffffffBAGS|r and |cffffffffLISTED|r value after the 5% AH cut (hover for gross, cut, net, and pending-mail sold totals). Line 2 shows estimated deposit, visit cancels, and live scan status (plus a stale-price reminder when your material scan is more than 1 hour old).
+  • |cffffd700Hold / HELD|r: Left-click toggles a manual hold; Right-click or Shift-click toggles a 24-hour timed hold. Items priced at or below 90% of baseline auto-hold in amber for the current AH visit (left-click |cffffffffHELD|r to unhold for this visit).
+  • |cffffd700Qty & Max|r: Defaults to your full bag count. Type a smaller number and press Enter to post a partial stack (Escape reverts); click |cffffffffMax|r to restore the full bag count.
+  • |cffffd700POST / POST NEXT|r: Posts a specific row or cycles round-robin through unheld |cff4ade80READY|r items. If a two-step confirmation prompt appears, click again (or scroll) for |cffffffffCONFIRM POST|r.
+
+|cffffd100CANCEL Tab (Fast Cancel Queue & All Auctions)|r
+  • |cffffd700Scan Cancels|r: Scans your active owned listings and refreshes current AH lows for tracked DE materials.
+  • |cffffd700Scope (Undercut / All)|r: Queues only undercut stacks (strict lower price; matching the lowest price is not undercut) or all tracked DE material listings.
+  • |cffffd700Filter (All Mats / Bags = 0)|r: Limits the cancel queue to all tracked mats or only mats where you have 0 left in bags.
+  • |cffffd700Scroll: ON / OFF|r: Spins the mouse wheel over the window (out of combat) to step through the |cffffffffCancel Log|r.
+  • |cffffd700Cancel Log|r: Shows the active preview banner, queue rows, progress bar, |cffffffffSkip|r, and |cffffffffCancel|r. Automatically skips listings that already sold or disappeared and waits cleanly when the AH throttle lock is busy.
+  • |cffffd700All Auctions|r: Lists every active listing plus pending-mail |cff4ade80SOLD|r rows (with |cffffffffTOTAL SOLD|r net after the 5% AH cut; scroll with the mouse wheel if more than 13 rows). Click an active row and hit |cffffffffCancel Selected|r to cancel it individually.
+  • |cffffd700Reset Cancels|r: Zeroes the current visit cancel counter.
+
+|cffffd100Auctioning Slash Commands|r
+  • |cffffd700/dsa|r (or |cffffd700/dsah|r, |cffffd700/sta|r): Toggle the DE Suite Auctioning window
+  • |cffffd700/dsa post|r: Open directly to the POST tab
+  • |cffffd700/dsa cancel|r: Open directly to the CANCEL tab
+  • |cffffd700/dsa reset|r: Reset the session cancel counter to 0]]
+    },
+    {
         id = "cmds",
         label = "Commands",
         body =
 [[|cffffd100Slash Commands Reference|r
 
-|cffffd700/st|r  or  |cffffd700/salvager|r
-  Open or close the main Salvager Tracker window.
+|cffffd700/ds|r, |cffffd700/st|r, |cffffd700/salvager|r, or |cffffd700/desuite|r
+  Open or close the main Disenchanting Suite window. All subcommands below (|cffffffffde|r, |cffffffffguide|r/|cffffffffhelp|r, |cfffffffflow|r, |cffffffffhigh|r, |cfffffffftarget|r, |cffffffffdebug|r) work with any alias (e.g. |cffffd700/ds de|r or |cffffd700/st de|r).
 
-|cffffd700/st de|r
+|cffffd700/ds de|r  (or |cffffd700/st de|r)
   Open or close the |cffffffffDE Queue & AH Mail|r window.
 
-|cffffd700/st guide|r  (alias |cffffd700/st help|r)
+|cffffd700/ds guide|r  (alias |cffffd700/ds help|r / |cffffd700/st guide|r)
   Open or close this in-game Guide window.
 
 |cffffd700/st low <percent>|r
@@ -141,7 +175,7 @@ Opening your Bank automatically pops up |cffffffffDE Mats & Bank Transfer|r when
 |cffffd700/st high <percent>|r
   Set the |cff00ff00[SELL!]|r threshold percentage and sound alert threshold (default: |cffffffff120|r). Must be above Low %.
 
-|cffffd700/st target <name|id> <silver|clear>|r
+|cffffd700/st target <name||id> <silver||clear>|r
   Set or clear a custom baseline target price in silver for a material.
   Examples:
     |cffaaaaaa/st target vision 8.5|r
@@ -149,7 +183,21 @@ Opening your Bank automatically pops up |cffffffffDE Mats & Bank Transfer|r when
     |cffaaaaaa/st target vision clear|r
 
 |cffffd700/st debug|r
-  Print live session state, bag gear count, mail queue, DE queue, pending loot, and saved history diagnostics to chat.]]
+  Print live session state, bag gear count, mail queue, DE queue, pending loot, and saved history diagnostics to chat.
+
+|cffffd100DE Suite Auctioning Commands|r
+
+|cffffd700/dsa|r, |cffffd700/dsah|r, or |cffffd700/sta|r
+  Open or close the DE Suite Auctioning window.
+
+|cffffd700/dsa post|r
+  Open directly to the |cffffffffPOST|r tab.
+
+|cffffd700/dsa cancel|r
+  Open directly to the |cffffffffCANCEL|r tab.
+
+|cffffd700/dsa reset|r
+  Reset the session cancel counter to |cffffffff0|r.]]
     },
 }
 
@@ -236,16 +284,24 @@ local function EnsureGuideFrame()
 
     local titleFS = gf:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
     titleFS:SetPoint("TOP", 0, -14)
-    titleFS:SetText("Arcane Salvager Tracker — Guide  |cff888888v" .. GUIDE_VERSION .. "|r")
+    titleFS:SetText("Disenchanting Suite — Guide  |cff888888v" .. GUIDE_VERSION .. "|r")
 
+    local tabWidths = {
+        start = 86,
+        prices = 62,
+        demail = 78,
+        batch = 98,
+        auctioning = 90,
+        cmds = 90,
+    }
     local prevBtn
     for idx, sec in ipairs(GUIDE_SECTIONS) do
         local btn = CreateFrame("Button", nil, gf, "UIPanelButtonTemplate")
-        btn:SetSize(100, 24)
+        btn:SetSize(tabWidths[sec.id] or 86, 24)
         if idx == 1 then
             btn:SetPoint("TOPLEFT", 18, -42)
         else
-            btn:SetPoint("LEFT", prevBtn, "RIGHT", 6, 0)
+            btn:SetPoint("LEFT", prevBtn, "RIGHT", 4, 0)
         end
         btn:SetText(sec.label)
         btn:SetScript("OnClick", function()
@@ -294,7 +350,7 @@ local function EnsureGuideFrame()
         if ns.ToggleDEFrame then
             ns.ToggleDEFrame()
         else
-            print("|cffff4444[SalvagerTracker]|r DE / Mail module is not loaded.")
+            print("|cffff4444[Disenchanting Suite]|r DE / Mail module is not loaded.")
         end
     end)
 

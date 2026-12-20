@@ -9,7 +9,7 @@ local function GetAddonVersion()
     elseif GetAddOnMetadata then
         ver = GetAddOnMetadata(ADDON_NAME, "Version")
     end
-    return (type(ver) == "string" and ver ~= "") and ver or "4.3.2"
+    return (type(ver) == "string" and ver ~= "") and ver or "5.0.1"
 end
 
 local ADDON_VERSION = GetAddonVersion()
@@ -30,6 +30,8 @@ local MATS = {
     DREAM_DUST      = 11176,
     ILLUSION_DUST   = 16204,
     -- Essences (Greater & Lesser)
+    L_MAGIC         = 10938,
+    G_MAGIC         = 10939,
     L_ASTRAL        = 10998,
     G_ASTRAL        = 11082,
     L_MYSTIC        = 11134,
@@ -70,6 +72,7 @@ local PRICE_DISPLAY_LIST = {
 local MAT_NAMES = {
     [11083] = "Soul Dust",            [11137] = "Vision Dust",
     [11176] = "Dream Dust",           [16204] = "Illusion Dust",
+    [10938] = "Lesser Magic Ess.",    [10939] = "Greater Magic Ess.",
     [10998] = "Lesser Astral Ess.",   [11082] = "Greater Astral Ess.",
     [11134] = "Lesser Mystic Ess.",   [11135] = "Greater Mystic Ess.",
     [11174] = "Lesser Nether Ess.",   [11175] = "Greater Nether Ess.",
@@ -82,6 +85,7 @@ local MAT_NAMES = {
 
 -- Lesser -> Greater fallback mapping (1 Lesser = 1/3 Greater)
 local LESSER_TO_GREATER = {
+    [10938] = 10939,
     [10998] = 11082,
     [11134] = 11135,
     [11174] = 11175,
@@ -89,6 +93,7 @@ local LESSER_TO_GREATER = {
 }
 
 local LESSER_ESSENCE_LIST = {
+    { id = MATS.L_MAGIC,   name = "Lesser Magic Ess." },
     { id = MATS.L_ASTRAL,  name = "Lesser Astral Ess." },
     { id = MATS.L_MYSTIC,  name = "Lesser Mystic Ess." },
     { id = MATS.L_NETHER,  name = "Lesser Nether Ess." },
@@ -274,13 +279,15 @@ local function SafeGetBagItemInfo(bag, slot)
         if C_Container and C_Container.GetContainerItemInfo then
             local info = C_Container.GetContainerItemInfo(bag, slot)
             if type(info) == "table" then
-                local itemID = info.itemID or (type(info.hyperlink) == "string" and tonumber(info.hyperlink:match("item:(%d+)")))
+                local idStr = (type(info.hyperlink) == "string") and info.hyperlink:match("item:(%d+)") or nil
+                local itemID = info.itemID or (idStr and tonumber(idStr) or nil)
                 return itemID, info.stackCount or 1, info.isLocked and true or false, info.hyperlink
             end
         elseif GetContainerItemInfo then
             local _, itemCount, isLocked, _, _, _, itemLink, _, _, itemID = GetContainerItemInfo(bag, slot)
             if itemLink or itemID then
-                local parsedID = itemID or (type(itemLink) == "string" and tonumber(itemLink:match("item:(%d+)")))
+                local idStr = (type(itemLink) == "string") and itemLink:match("item:(%d+)") or nil
+                local parsedID = itemID or (idStr and tonumber(idStr) or nil)
                 return parsedID, itemCount or 1, isLocked and true or false, itemLink
             end
         end
@@ -325,7 +332,8 @@ local function GetBagDEMaterials(skipSellFlagged, excludedIDs)
         for slot = 1, numSlots do
             local link = SafeGetBagItemLink(bag, slot)
             if link then
-                local itemID = tonumber(link:match("item:(%d+)"))
+                local idStr = link:match("item:(%d+)")
+                local itemID = idStr and tonumber(idStr) or nil
                 if itemID and MAT_NAMES[itemID] and not LESSER_TO_GREATER[itemID] then
                     local skip = (type(excludedIDs) == "table" and excludedIDs[itemID]) and true or false
                     if not skip and skipSellFlagged and GetMaterialSellStatus and GetMaterialSellStatus(itemID) then
@@ -1080,10 +1088,22 @@ frame:RegisterForDrag("LeftButton")
 frame:SetScript("OnDragStart", frame.StartMoving)
 frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
 frame:Hide()
+if UISpecialFrames then
+    local found = false
+    for _, name in ipairs(UISpecialFrames) do
+        if name == "SalvagerTrackerMainFrame" then
+            found = true
+            break
+        end
+    end
+    if not found then
+        table.insert(UISpecialFrames, "SalvagerTrackerMainFrame")
+    end
+end
 
 local title = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
 title:SetPoint("TOP", 0, -14)
-title:SetText("Arcane Salvager Tracker  |cff888888v" .. ADDON_VERSION .. "|r")
+title:SetText("Disenchanting Suite  |cff888888v" .. ADDON_VERSION .. "|r")
 
 local closeBtn = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
 closeBtn:SetPoint("TOPRIGHT", -4, -4)
@@ -1333,7 +1353,7 @@ do
     guideBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOPLEFT")
         GameTooltip:SetText("In-Game Guide", 1, 1, 1)
-        GameTooltip:AddLine("Open the step-by-step Salvager Tracker guide (/st guide).", 1, 0.82, 0, true)
+        GameTooltip:AddLine("Open the step-by-step Disenchanting Suite guide (/ds guide or /st guide).", 1, 0.82, 0, true)
         GameTooltip:Show()
     end)
     guideBtn:SetScript("OnLeave", function()
@@ -1343,7 +1363,7 @@ do
         if ns.ToggleGuideFrame then
             ns.ToggleGuideFrame()
         else
-            print("|cffff4444[SalvagerTracker]|r Guide module is not loaded.")
+            print("|cffff4444[Disenchanting Suite]|r Guide module is not loaded.")
         end
     end)
 end
@@ -1356,10 +1376,17 @@ bankAlertText:Hide()
 
 -- Internal extension hooks for optional local modules
 ns.MATS = MATS
+ns.PRICE_DISPLAY_LIST = PRICE_DISPLAY_LIST
+ns.MAT_NAMES = MAT_NAMES
+ns.LESSER_TO_GREATER = LESSER_TO_GREATER
 ns.sniperPanel = sniperPanel
 ns.sniperFooter = sniperFooter
 ns.tabSniperBtn = tabSniperBtn
 ns.GetMaterialPrice = GetMaterialPrice
+ns.GetMaterialBaseline = GetMaterialBaseline
+ns.GetMaterialSellStatus = GetMaterialSellStatus
+ns.GetOwnedMatCounts = GetOwnedMatCounts
+ns.GetCharKey = GetCharKey
 ns.FormatSilver = FormatSilver
 ns.FormatMoney = FormatMoney
 ns.HasSalvagerBuff = HasSalvagerBuff
@@ -1675,6 +1702,18 @@ exportFrame:RegisterForDrag("LeftButton")
 exportFrame:SetScript("OnDragStart", exportFrame.StartMoving)
 exportFrame:SetScript("OnDragStop", exportFrame.StopMovingOrSizing)
 exportFrame:Hide()
+if UISpecialFrames then
+    local found = false
+    for _, name in ipairs(UISpecialFrames) do
+        if name == "SalvagerTrackerExportFrame" then
+            found = true
+            break
+        end
+    end
+    if not found then
+        table.insert(UISpecialFrames, "SalvagerTrackerExportFrame")
+    end
+end
 
 local exportTitle = exportFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
 exportTitle:SetPoint("TOP", 0, -14)
@@ -2777,7 +2816,7 @@ do
 
         local function FinishMove()
             if movedCount > 0 then
-                print(string.format("|cff00ff00[SalvagerTracker]|r Moved %d stack(s) of DE materials to bank.", movedCount))
+                print(string.format("|cff00ff00[Disenchanting Suite]|r Moved %d stack(s) of DE materials to bank.", movedCount))
             end
             SchedulePostTransferRefresh(movedCount > 0)
         end
@@ -2843,12 +2882,12 @@ do
                 end
                 local summaryStr = table.concat(parts, ", ")
                 if stoppedFull and remainingStacks > 0 then
-                    print(string.format("|cff00ff00[SalvagerTracker]|r Withdrew %d stack(s) (%s); bags full, %d stack(s) remain in bank.", withdrewStacks, summaryStr, remainingStacks))
+                    print(string.format("|cff00ff00[Disenchanting Suite]|r Withdrew %d stack(s) (%s); bags full, %d stack(s) remain in bank.", withdrewStacks, summaryStr, remainingStacks))
                 else
-                    print(string.format("|cff00ff00[SalvagerTracker]|r Withdrew %d stack(s) (%s).", withdrewStacks, summaryStr))
+                    print(string.format("|cff00ff00[Disenchanting Suite]|r Withdrew %d stack(s) (%s).", withdrewStacks, summaryStr))
                 end
             elseif stoppedFull and remainingStacks > 0 then
-                print(string.format("|cffffaa00[SalvagerTracker]|r Player bags are full; %d stack(s) remain in bank.", remainingStacks))
+                print(string.format("|cffffaa00[Disenchanting Suite]|r Player bags are full; %d stack(s) remain in bank.", remainingStacks))
             end
 
             SchedulePostTransferRefresh(withdrewStacks > 0)
@@ -3163,7 +3202,7 @@ local function FreezeLegacyHistory()
         end
     end
     if frozen > 0 then
-        print("|cff00ff00[SalvagerTracker]|r Permanently locked prices for " .. frozen .. " legacy batch(es).")
+        print("|cff00ff00[Disenchanting Suite]|r Permanently locked prices for " .. frozen .. " legacy batch(es).")
     end
 end
 
@@ -3287,7 +3326,7 @@ local function UpdateHistoryUI()
                 EnsureDB()
                 if SalvagerTrackerDB.history[realIdx] then
                     table.remove(SalvagerTrackerDB.history, realIdx)
-                    print("|cffffaa00[SalvagerTracker]|r Deleted batch #" .. realIdx .. " from history.")
+                    print("|cffffaa00[Disenchanting Suite]|r Deleted batch #" .. realIdx .. " from history.")
                     UpdateHistoryUI()
                 end
             end)
@@ -3485,7 +3524,7 @@ local function SyncSalvagerBuffState()
             if frame:IsShown() and sessionPanel:IsShown() then
                 UpdateTimerUI()
             end
-            print("|cff00ff00[SalvagerTracker]|r Arcane Salvager buff detected — 15:00 timer started!")
+            print("|cff00ff00[Disenchanting Suite]|r Arcane Salvager buff detected — 15:00 timer started!")
         end
     elseif session.hadSalvagerBuff then
         session.hadSalvagerBuff = false
@@ -3493,7 +3532,7 @@ local function SyncSalvagerBuffState()
         session.lastBuffSoundWarn = now
         session.lastBuffChatWarn = now
         PlayMissingBuffAlarm()
-        print("|cffff2222[SalvagerTracker] WARNING: Arcane Salvager buff EXPIRED! Stop disenchanting!|r")
+        print("|cffff2222[Disenchanting Suite] WARNING: Arcane Salvager buff EXPIRED! Stop disenchanting!|r")
     end
 end
 
@@ -3510,7 +3549,7 @@ local function CheckMissingSalvagerBuff()
     end
     if not session.lastBuffChatWarn or (now - session.lastBuffChatWarn) >= BUFF_CHAT_THROTTLE then
         session.lastBuffChatWarn = now
-        print("|cffff2222[SalvagerTracker] WARNING: Arcane Salvager buff is MISSING! Check range or drop a new Salvager.|r")
+        print("|cffff2222[Disenchanting Suite] WARNING: Arcane Salvager buff is MISSING! Check range or drop a new Salvager.|r")
     end
 end
 
@@ -3530,15 +3569,15 @@ timerTicker:SetScript("OnUpdate", function(_, dt)
         if rem <= 120 and not session.warned2m then
             session.warned2m = true
             PlayAlertSound()
-            print("|cffffcc00[SalvagerTracker]|r 2 minutes left on Arcane Salvager!")
+            print("|cffffcc00[Disenchanting Suite]|r 2 minutes left on Arcane Salvager!")
         elseif rem <= 60 and not session.warned1m then
             session.warned1m = true
             PlayAlertSound()
-            print("|cffff5500[SalvagerTracker]|r 1 minute left on Arcane Salvager!")
+            print("|cffff5500[Disenchanting Suite]|r 1 minute left on Arcane Salvager!")
         elseif rem <= 0 and not session.warned0m then
             session.warned0m = true
             PlayAlertSound()
-            print("|cffff2222[SalvagerTracker]|r 15:00 reached — Arcane Salvager has expired!")
+            print("|cffff2222[Disenchanting Suite]|r 15:00 reached — Arcane Salvager has expired!")
         end
     end
 
@@ -3550,8 +3589,8 @@ end)
 
 UpdateSniperUI = function(allowSpikeAlert)
     EnsureDB()
-    activePriceSource = "None"
-    activeBaselineSource = "Rolling Avg"
+    local priceSrcCounts = {}
+    local baseSrcCounts = {}
 
     local lowPct = SalvagerTrackerDB.thresholds.low or 85
     local highPct = SalvagerTrackerDB.thresholds.high or 120
@@ -3560,8 +3599,12 @@ UpdateSniperUI = function(allowSpikeAlert)
 
     for _, row in ipairs(matRows) do
         row.bankSellAlert = nil
+        activePriceSource = "None"
         local p = GetMaterialPrice(row.id)
         if p > 0 then
+            if activePriceSource ~= "None" then
+                priceSrcCounts[activePriceSource] = (priceSrcCounts[activePriceSource] or 0) + 1
+            end
             if allowSpikeAlert or not SalvagerTrackerDB.rollingAvg[row.id] then
                 UpdateRollingAverage(row.id, p)
             end
@@ -3570,7 +3613,21 @@ UpdateSniperUI = function(allowSpikeAlert)
                 RecordPriceHistory(row.id, p)
             end
 
+            activeBaselineSource = "None"
             local baseline, baselineSrc = GetMaterialBaseline(row.id)
+            if baseline > 0 then
+                local bLabel = "None"
+                if baselineSrc == "TSM" and activeBaselineSource ~= "None" then
+                    bLabel = activeBaselineSource
+                elseif baselineSrc == "Avg" then
+                    bLabel = "Rolling Avg"
+                elseif baselineSrc and baselineSrc ~= "" then
+                    bLabel = baselineSrc
+                end
+                if bLabel ~= "None" then
+                    baseSrcCounts[bLabel] = (baseSrcCounts[bLabel] or 0) + 1
+                end
+            end
             local ratioPct = (baseline > 0) and ((p / baseline) * 100) or 100
 
             local isSellFlagged, abovePct = GetMaterialSellStatus(row.id)
@@ -3650,8 +3707,20 @@ UpdateSniperUI = function(allowSpikeAlert)
 
     if allowSpikeAlert and #ownedSpikes > 0 then
         PlayAlertSound()
-        print("|cff00ff00[SalvagerTracker] SELL SPIKE:|r " .. table.concat(ownedSpikes, ", "))
+        print("|cff00ff00[Disenchanting Suite] SELL SPIKE:|r " .. table.concat(ownedSpikes, ", "))
     end
+
+    local function pickPrimary(counts)
+        local bestKey, bestCnt = "None", 0
+        for k, cnt in pairs(counts) do
+            if cnt > bestCnt or (cnt == bestCnt and k < bestKey) then
+                bestKey, bestCnt = k, cnt
+            end
+        end
+        return bestKey
+    end
+    activePriceSource = pickPrimary(priceSrcCounts)
+    activeBaselineSource = pickPrimary(baseSrcCounts)
 
     local salvCost = GetSalvagerCraftCost()
     sniperFooter:SetText(
@@ -3747,6 +3816,8 @@ local matScan = {
     queue = {},
     busy = nil,
     blockedAt = nil,
+    dropRestUntil = 0,
+    lastDropAt = 0,
     polling = false,
 }
 
@@ -4033,6 +4104,8 @@ do
         matScan.busy = nil
         matScan.queue = {}
         matScan.blockedAt = nil
+        matScan.dropRestUntil = 0
+        matScan.lastDropAt = 0
     end
 
     local function CancelMatTasksForItem(itemID)
@@ -4113,9 +4186,13 @@ do
             ClearMatQueue()
             return
         end
+        local now = GetTime()
+        if now < (matScan.dropRestUntil or 0) then
+            PollMatReadySoon()
+            return
+        end
         local ready = AH and AH.IsThrottledMessageSystemReady and AH.IsThrottledMessageSystemReady()
         if AH and AH.IsThrottledMessageSystemReady and not ready then
-            local now = GetTime()
             matScan.blockedAt = matScan.blockedAt or now
             if (now - matScan.blockedAt) < READY_MAX then
                 PollMatReadySoon()
@@ -4148,11 +4225,11 @@ do
 
         local elapsed = math.max(0.1, GetTime() - (matScan.startedAt or GetTime()))
         if reason == "complete" then
-            print(string.format("|cff00ff00[SalvagerTracker]|r Mat scan complete: %d/%d materials updated in %.1fs.", matScan.found, matScan.total, elapsed))
+            print(string.format("|cff00ff00[Disenchanting Suite]|r Mat scan complete: %d/%d materials updated in %.1fs.", matScan.found, matScan.total, elapsed))
         elseif reason == "stalled" then
-            print(string.format("|cffffaa00[SalvagerTracker]|r Mat scan paused (AH stopped responding): %d/%d materials updated.", matScan.found, matScan.total))
+            print(string.format("|cffffaa00[Disenchanting Suite]|r Mat scan paused (AH stopped responding): %d/%d materials updated.", matScan.found, matScan.total))
         elseif reason == "stopped" then
-            print(string.format("|cffffaa00[SalvagerTracker]|r Mat scan stopped: %d/%d materials updated.", matScan.found, matScan.total))
+            print(string.format("|cffffaa00[Disenchanting Suite]|r Mat scan stopped: %d/%d materials updated.", matScan.found, matScan.total))
         end
 
         UpdateSniperUI(matScan.found > 0)
@@ -4225,12 +4302,12 @@ do
     function matScan.Start()
         if matScan.scanning then return false end
         if not IsAHOpen() then
-            print("|cffffaa00[SalvagerTracker]|r Please open the Auction House before scanning materials.")
+            print("|cffffaa00[Disenchanting Suite]|r Please open the Auction House before scanning materials.")
             UpdateMatScanUI()
             return false
         end
         if not (AH and AH.SendSearchQuery) then
-            print("|cffff4444[SalvagerTracker]|r Auction House search API is unavailable on this client.")
+            print("|cffff4444[Disenchanting Suite]|r Auction House search API is unavailable on this client.")
             return false
         end
 
@@ -4262,7 +4339,7 @@ do
             end)
         end
 
-        print(string.format("|cff00ff00[SalvagerTracker]|r Scanning %d enchanting materials on the AH...", matScan.total))
+        print(string.format("|cff00ff00[Disenchanting Suite]|r Scanning %d enchanting materials on the AH...", matScan.total))
         PumpMatQueue()
         return true
     end
@@ -4329,7 +4406,8 @@ do
 
             local lbl = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             lbl:SetPoint("CENTER")
-            lbl:SetText("Salvager Tracker")
+            lbl:SetText("Disenchanting Suite")
+            btn:SetSize(math.max(140, math.ceil((lbl:GetStringWidth() or 116) + 24)), 24)
 
             btn:SetMovable(true)
             btn:SetClampedToScreen(true)
@@ -4379,7 +4457,7 @@ do
                     self:SetBackdropBorderColor(0.28, 0.80, 0.84, 1.0)
                 end
                 GameTooltip:SetOwner(self, "ANCHOR_TOP")
-                GameTooltip:SetText("Salvager Tracker", 1, 1, 1)
+                GameTooltip:SetText("Disenchanting Suite", 1, 1, 1)
                 GameTooltip:AddLine("Left-Click: Toggle Tracker", 0.9, 0.9, 0.9)
                 if type(ns.onAHButtonRightClick) == "function" then
                     if type(ns.onAHButtonRightClickLabel) == "string" and ns.onAHButtonRightClickLabel ~= "" then
@@ -4504,15 +4582,32 @@ do
                 UpdateMatScanUI()
             end
         elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
+            if (matScan.dropRestUntil or 0) > 0 and (GetTime() - (matScan.lastDropAt or 0)) >= 0.8 then
+                matScan.dropRestUntil = 0
+            end
             PumpMatQueue()
         elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
             local t = matScan.busy
-            if t and t.tries < #(t.waits or RETRY_WAITS) and C_Timer and C_Timer.After then
-                C_Timer.After(0.5, function()
-                    if matScan.busy == t then
-                        SendMatTask(t)
+            if t then
+                if t.timer then
+                    t.timer:Cancel()
+                    t.timer = nil
+                end
+                matScan.busy = nil
+                if (t.tries or 0) < #(t.waits or RETRY_WAITS) then
+                    table.insert(matScan.queue, 1, t)
+                    local now = GetTime()
+                    matScan.lastDropAt = now
+                    matScan.dropRestUntil = now + 1.5
+                    PollMatReadySoon()
+                else
+                    local cb = t.onFail
+                    if cb then
+                        local fine, err = pcall(cb, t)
+                        if not fine and geterrorhandler then geterrorhandler()(err) end
                     end
-                end)
+                    PollMatReadySoon()
+                end
             end
         elseif event == "COMMODITY_SEARCH_RESULTS_UPDATED" or event == "COMMODITY_SEARCH_RESULTS_ADDED"
             or event == "ITEM_SEARCH_RESULTS_UPDATED" or event == "ITEM_SEARCH_RESULTS_ADDED" then
@@ -4573,7 +4668,8 @@ local function BuildInboxSnapshot()
 
             if not meta[sig] then
                 local link = SafeGetMailAttachment(i)
-                local itemID = link and tonumber(link:match("item:(%d+)")) or 0
+                local idStr = link and link:match("item:(%d+)") or nil
+                local itemID = (idStr and tonumber(idStr)) or 0
                 local bracket = link and GetBracketForItem(link) or "Other"
                 meta[sig] = { itemID = itemID, bracket = bracket, name = nameKey }
             end
@@ -4590,7 +4686,8 @@ local function SafeBuildBagGearSnapshot()
             for slot = 1, numSlots do
                 local link = SafeGetBagItemLink(bag, slot)
                 if link then
-                    local itemID = tonumber(link:match("item:(%d+)"))
+                    local idStr = link:match("item:(%d+)")
+                    local itemID = idStr and tonumber(idStr) or nil
                     if itemID and not MAT_NAMES[itemID] then
                         local name, _, quality, _, _, itemType, _, _, equipLoc = SafeGetItemInfo(link)
                         local isGear = quality and (quality >= 2 and quality <= 4)
@@ -4788,7 +4885,7 @@ frame:SetScript("OnEvent", function(self, event, ...)
         UpdateSniperUI(false)
         UpdateSessionUI()
         UpdateHistoryUI()
-        print("|cff00ff00[SalvagerTracker]|r v" .. ADDON_VERSION .. " loaded. Type |cffffd700/st|r to open or |cffffd700/st guide|r for help.")
+        print("|cff00ff00[Disenchanting Suite]|r v" .. ADDON_VERSION .. " loaded. Type |cffffd700/ds|r (or |cffffd700/st|r) to open or |cffffd700/ds guide|r for help.")
 
         local loginBankAlerts = {}
         for _, row in ipairs(matRows) do
@@ -4801,7 +4898,7 @@ frame:SetScript("OnEvent", function(self, event, ...)
         end
         if #loginBankAlerts > 0 then
             PlayAlertSound()
-            print("|cff00ff00[SalvagerTracker] BANK SELL REMINDER:|r " .. table.concat(loginBankAlerts, ", "))
+            print("|cff00ff00[Disenchanting Suite] BANK SELL REMINDER:|r " .. table.concat(loginBankAlerts, ", "))
         end
 
     elseif event == "MAIL_SHOW" then
@@ -4870,9 +4967,11 @@ frame:SetScript("OnEvent", function(self, event, ...)
     elseif event == "CHAT_MSG_LOOT" and session.active then
         local msg = ...
         if msg and (msg:find("You receive loot:") or msg:find("You receive item:")) then
-            local itemID = tonumber(msg:match("item:(%d+)"))
+            local idStr = msg:match("item:(%d+)")
+            local itemID = idStr and tonumber(idStr) or nil
             if itemID and MAT_NAMES[itemID] then
-                local qty = tonumber(msg:match("x(%d+)")) or 1
+                local qtyStr = msg:match("|r%s*x(%d+)") or msg:match("x(%d+)%.?$")
+                local qty = (qtyStr and tonumber(qtyStr)) or 1
                 session.mats[itemID] = (session.mats[itemID] or 0) + qty
 
                 -- Always check if a new gear piece just disappeared from bags
@@ -5003,9 +5102,9 @@ startBtn:SetScript("OnClick", function()
     end
     prevBagGear = SafeBuildBagGearSnapshot()
     if session.includeSalvager and not session.startTime then
-        print("|cff00ff00[SalvagerTracker]|r Batch started. Loot AH mail freely — 15:00 timer will start automatically when Arcane Salvager buff is detected.")
+        print("|cff00ff00[Disenchanting Suite]|r Batch started. Loot AH mail freely — 15:00 timer will start automatically when Arcane Salvager buff is detected.")
     else
-        print("|cff00ff00[SalvagerTracker]|r Batch started (15:00 timer running). Open your AH mail and start disenchanting!")
+        print("|cff00ff00[Disenchanting Suite]|r Batch started (15:00 timer running). Open your AH mail and start disenchanting!")
     end
 end)
 
@@ -5046,7 +5145,7 @@ stopBtn:SetScript("OnClick", function()
     if historyPanel:IsShown() then
         UpdateHistoryUI()
     end
-    print("|cffffaa00[SalvagerTracker]|r Batch stopped at " .. FormatTime(session.elapsed) .. " and saved to history (#" .. #SalvagerTrackerDB.history .. ").")
+    print("|cffffaa00[Disenchanting Suite]|r Batch stopped at " .. FormatTime(session.elapsed) .. " and saved to history (#" .. #SalvagerTrackerDB.history .. ").")
     RefreshCombinePopup(true, false)
 end)
 
@@ -5066,12 +5165,12 @@ resetTimerBtn:SetScript("OnClick", function()
     UpdateTimerUI()
     if session.active then
         if session.includeSalvager and not session.startTime then
-            print("|cff00ff00[SalvagerTracker]|r Timer reset to 15:00 — waiting for Arcane Salvager buff (batch items & spend kept).")
+            print("|cff00ff00[Disenchanting Suite]|r Timer reset to 15:00 — waiting for Arcane Salvager buff (batch items & spend kept).")
         else
-            print("|cff00ff00[SalvagerTracker]|r Arcane Salvager timer reset to 15:00 (batch items & spend kept).")
+            print("|cff00ff00[Disenchanting Suite]|r Arcane Salvager timer reset to 15:00 (batch items & spend kept).")
         end
     else
-        print("|cffffaa00[SalvagerTracker]|r Timer cleared to 00:00.")
+        print("|cffffaa00[Disenchanting Suite]|r Timer cleared to 00:00.")
     end
 end)
 
@@ -5098,6 +5197,8 @@ end
 
 SLASH_SALVAGERTRACKER1 = "/st"
 SLASH_SALVAGERTRACKER2 = "/salvager"
+SLASH_SALVAGERTRACKER3 = "/ds"
+SLASH_SALVAGERTRACKER4 = "/desuite"
 SlashCmdList["SALVAGERTRACKER"] = function(msg)
     EnsureDB()
     local trimmed = (msg or ""):match("^%s*(.-)%s*$")
@@ -5109,9 +5210,9 @@ SlashCmdList["SALVAGERTRACKER"] = function(msg)
         if val and val >= 10 and val < SalvagerTrackerDB.thresholds.high then
             SalvagerTrackerDB.thresholds.low = math.floor(val + 0.5)
             UpdateSniperUI(false)
-            print(string.format("|cff00ff00[SalvagerTracker]|r Low [HOLD] threshold set to |cffff3333<= %d%%|r.", SalvagerTrackerDB.thresholds.low))
+            print(string.format("|cff00ff00[Disenchanting Suite]|r Low [HOLD] threshold set to |cffff3333<= %d%%|r.", SalvagerTrackerDB.thresholds.low))
         else
-            print("|cffff4444[SalvagerTracker]|r Usage: /st low <percent> (e.g., /st low 85; must be below High %).")
+            print("|cffff4444[Disenchanting Suite]|r Usage: /st low <percent> (e.g., /st low 85; must be below High %).")
         end
         return
 
@@ -5120,30 +5221,30 @@ SlashCmdList["SALVAGERTRACKER"] = function(msg)
         if val and val > SalvagerTrackerDB.thresholds.low and val <= 500 then
             SalvagerTrackerDB.thresholds.high = math.floor(val + 0.5)
             UpdateSniperUI(false)
-            print(string.format("|cff00ff00[SalvagerTracker]|r High [SELL!] threshold set to |cff00ff00>= %d%%|r.", SalvagerTrackerDB.thresholds.high))
+            print(string.format("|cff00ff00[Disenchanting Suite]|r High [SELL!] threshold set to |cff00ff00>= %d%%|r.", SalvagerTrackerDB.thresholds.high))
         else
-            print("|cffff4444[SalvagerTracker]|r Usage: /st high <percent> (e.g., /st high 120; must be above Low %).")
+            print("|cffff4444[Disenchanting Suite]|r Usage: /st high <percent> (e.g., /st high 120; must be above Low %).")
         end
         return
 
     elseif cmd == "target" then
         local mat = FindMaterialByQuery(arg1)
         if not mat then
-            print("|cffff4444[SalvagerTracker]|r Material not found. Usage: /st target <name|id> <silver|clear> (e.g., /st target vision 8.5)")
+            print("|cffff4444[Disenchanting Suite]|r Material not found. Usage: /st target <name|id> <silver|clear> (e.g., /st target vision 8.5)")
             return
         end
         if arg2 and arg2:lower() == "clear" then
             SalvagerTrackerDB.targets[mat.id] = nil
             UpdateSniperUI(false)
-            print("|cffffaa00[SalvagerTracker]|r Cleared custom target for " .. mat.name .. " (using dbmarket / rolling avg).")
+            print("|cffffaa00[Disenchanting Suite]|r Cleared custom target for " .. mat.name .. " (using dbmarket / rolling avg).")
         else
             local silver = tonumber(arg2)
             if silver and silver > 0 then
                 SalvagerTrackerDB.targets[mat.id] = math.floor(silver * 100 + 0.5)
                 UpdateSniperUI(false)
-                print(string.format("|cff00ff00[SalvagerTracker]|r Target baseline for %s set to %.2fs.", mat.name, silver))
+                print(string.format("|cff00ff00[Disenchanting Suite]|r Target baseline for %s set to %.2fs.", mat.name, silver))
             else
-                print("|cffff4444[SalvagerTracker]|r Usage: /st target <name|id> <silver|clear> (e.g., /st target eternal 345)")
+                print("|cffff4444[Disenchanting Suite]|r Usage: /st target <name|id> <silver|clear> (e.g., /st target eternal 345)")
             end
         end
         return
@@ -5152,7 +5253,7 @@ SlashCmdList["SALVAGERTRACKER"] = function(msg)
         if ns.ToggleDEFrame then
             ns.ToggleDEFrame()
         else
-            print("|cffff4444[SalvagerTracker]|r DE / Mail module is not loaded.")
+            print("|cffff4444[Disenchanting Suite]|r DE / Mail module is not loaded.")
         end
         return
 
@@ -5160,7 +5261,7 @@ SlashCmdList["SALVAGERTRACKER"] = function(msg)
         if ns.ToggleGuideFrame then
             ns.ToggleGuideFrame()
         else
-            print("|cffff4444[SalvagerTracker]|r Guide module is not loaded.")
+            print("|cffff4444[Disenchanting Suite]|r Guide module is not loaded.")
         end
         return
 
@@ -5183,5 +5284,140 @@ SlashCmdList["SALVAGERTRACKER"] = function(msg)
         UpdateSessionUI()
         UpdateHistoryUI()
         frame:Show()
+    end
+end
+
+------------------------------------------------------------
+-- 8. Enchanting Material Item Tooltip Block
+------------------------------------------------------------
+do
+    ns.matTooltipHooks = ns.matTooltipHooks or {}
+
+    local function IsSecretVal(v)
+        return issecretvalue and issecretvalue(v) or false
+    end
+
+    local function ResolveTooltipItemID(tooltip, data)
+        if type(data) == "table" and not IsSecretVal(data) then
+            local id = data.id
+            if type(id) == "number" and not IsSecretVal(id) and id > 0 then
+                return id
+            end
+            local link = data.hyperlink
+            if type(link) == "string" and not IsSecretVal(link) then
+                local idStr = link:match("item:(%d+)")
+                if idStr then
+                    return tonumber(idStr)
+                end
+            end
+        end
+        if tooltip and tooltip.GetItem then
+            local ok, _, link = pcall(tooltip.GetItem, tooltip)
+            if ok and type(link) == "string" and not IsSecretVal(link) then
+                local idStr = link:match("item:(%d+)")
+                if idStr then
+                    return tonumber(idStr)
+                end
+            end
+        end
+        return nil
+    end
+
+    local function OnMatTooltipItem(tooltip, data, resize)
+        if tooltip ~= GameTooltip and tooltip ~= ItemRefTooltip then return end
+        pcall(function()
+            local itemID = ResolveTooltipItemID(tooltip, data)
+            if not (itemID and MAT_NAMES[itemID]) then return end
+
+            EnsureDB()
+            local scannedPrice = GetScannedMatPrice(itemID) or 0
+
+            local prevBaseSrc = activeBaselineSource
+            activeBaselineSource = "None"
+            local baseline, baselineSrc = GetMaterialBaseline(itemID)
+            local srcText = "None"
+            if type(baseline) == "number" and baseline > 0 and baseline == baseline and baseline ~= math.huge then
+                if baselineSrc == "TSM" and activeBaselineSource ~= "None" then
+                    srcText = activeBaselineSource
+                elseif baselineSrc == "Avg" then
+                    srcText = "Rolling Avg"
+                elseif baselineSrc == "Custom" then
+                    srcText = "Custom"
+                else
+                    srcText = baselineSrc or "None"
+                end
+            else
+                baseline = 0
+            end
+            activeBaselineSource = prevBaseSrc
+
+            local prevPriceSrc = activePriceSource
+            local currentPrice = GetMaterialPrice(itemID) or 0
+            activePriceSource = prevPriceSrc
+
+            if baseline > 0 or scannedPrice > 0 then
+                tooltip:AddLine(" ")
+                tooltip:AddLine("Disenchanting Suite", 0.61, 0.48, 1.0)
+
+                if baseline > 0 then
+                    tooltip:AddDoubleLine("Baseline (" .. srcText .. ")", FormatSilver(baseline), 0.78, 0.82, 0.88, 1, 1, 1)
+                end
+
+                if currentPrice > 0 then
+                    local label = (scannedPrice > 0) and "AH Mat Scan" or "Price vs. Base"
+                    if baseline > 0 then
+                        local ratioPct = (currentPrice / baseline) * 100
+                        local deltaPct = ratioPct - 100
+                        local lowPct = (SalvagerTrackerDB and SalvagerTrackerDB.thresholds and SalvagerTrackerDB.thresholds.low) or 85
+                        local highPct = (SalvagerTrackerDB and SalvagerTrackerDB.thresholds and SalvagerTrackerDB.thresholds.high) or 120
+                        local signalText
+                        if ratioPct <= lowPct then
+                            signalText = string.format("|cffff4444[HOLD -%d%%]|r", math.floor((100 - ratioPct) + 0.5))
+                        elseif ratioPct >= highPct then
+                            signalText = string.format("|cff00ff00[SELL! +%d%%]|r", math.floor((ratioPct - 100) + 0.5))
+                        elseif deltaPct > 0.05 then
+                            signalText = string.format("|cff00ff00+%.1f%%|r", deltaPct)
+                        elseif deltaPct < -0.05 then
+                            signalText = string.format("|cffffcc00%.1f%%|r", deltaPct)
+                        else
+                            signalText = "|cffaaaaaa0.0%|r"
+                        end
+                        local rightText = (scannedPrice > 0) and (FormatSilver(currentPrice) .. "  " .. signalText) or signalText
+                        tooltip:AddDoubleLine(label, rightText, 0.78, 0.82, 0.88, 1, 1, 1)
+                    elseif scannedPrice > 0 then
+                        tooltip:AddDoubleLine("AH Mat Scan", FormatSilver(currentPrice), 0.78, 0.82, 0.88, 1, 1, 1)
+                    end
+                end
+            end
+
+            if type(ns.matTooltipHooks) == "table" then
+                for _, fn in ipairs(ns.matTooltipHooks) do
+                    if type(fn) == "function" then
+                        pcall(fn, tooltip, itemID)
+                    end
+                end
+            end
+
+            if resize and tooltip.Show then
+                tooltip:Show()
+            end
+        end)
+    end
+
+    if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType and Enum.TooltipDataType.Item then
+        TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip, data)
+            OnMatTooltipItem(tooltip, data, false)
+        end)
+    else
+        if GameTooltip and GameTooltip.HookScript then
+            GameTooltip:HookScript("OnTooltipSetItem", function(tooltip)
+                OnMatTooltipItem(tooltip, nil, true)
+            end)
+        end
+        if ItemRefTooltip and ItemRefTooltip.HookScript then
+            ItemRefTooltip:HookScript("OnTooltipSetItem", function(tooltip)
+                OnMatTooltipItem(tooltip, nil, true)
+            end)
+        end
     end
 end

@@ -62,6 +62,19 @@ local deState = {
     bindingActive = false,
     hoverAccum = 0,
     fighting = false,
+    bagFull = {
+        mode = nil,
+        dismissed = false,
+        dismissedFreeSlots = nil,
+        invFullActive = false,
+        invFullFreeSlots = 0,
+        invFullQueueCount = 0,
+        lastSoundAt = -999,
+        lastRaidWarnAt = -999,
+        freeSlots = 0,
+        keepFree = 3,
+        waiting = 0,
+    },
 }
 
 local mailState = {
@@ -80,6 +93,7 @@ local mailState = {
     lootedCount = 0,
     timer = nil,
     statusNote = nil,
+    pendingAutoOpen = false,
 }
 
 local ui = {
@@ -494,7 +508,8 @@ local function SafeGetBagSlotInfo(bag, slot)
     elseif GetContainerItemInfo and GetContainerItemLink then
         local _, _, locked, quality, _, _, link, _, _, itemID = GetContainerItemInfo(bag, slot)
         link = link or GetContainerItemLink(bag, slot)
-        itemID = itemID or (link and tonumber(link:match("item:(%d+)")))
+        local idStr = (type(link) == "string") and link:match("item:(%d+)") or nil
+        itemID = itemID or (idStr and tonumber(idStr) or nil)
         if itemID then
             return itemID, link, quality, locked and true or false
         end
@@ -885,7 +900,8 @@ local function FindNextBoughtMail(preferGear)
                     if not fallbackMail then
                         fallbackMail, fallbackAttach, fallbackLink = i, a, link
                     end
-                    local itemID = tonumber(link:match("item:(%d+)"))
+                    local idStr = link:match("item:(%d+)")
+                    local itemID = idStr and tonumber(idStr) or nil
                     if itemID and instantFn then
                         local _, _, _, equipLoc, _, classID, subclassID = instantFn(itemID)
                         if (classID == CLASS_ARMOR and subclassID ~= COSMETIC_SUBCLASS and not (equipLoc and NO_DE_EQUIPLOC[equipLoc]))
@@ -920,6 +936,9 @@ local function StopBulkMail(reasonNote, triggerAlert)
     if reasonNote then
         mailState.statusNote = reasonNote
     end
+    if deState.ClearBagFullAlert then
+        deState.ClearBagFullAlert(true)
+    end
     if triggerAlert then
         SafePlayAlert()
     end
@@ -943,6 +962,248 @@ local function IsMailStoppedForWindDown()
         return true, rem
     end
     return false, rem
+end
+
+------------------------------------------------------------
+-- 4b. Bag Space Full Warning Controller (banner, sound, in-panel)
+------------------------------------------------------------
+do
+    local BAG_FULL_SOUND_COOLDOWN = 18
+
+    local function PlayBagFullSound()
+        local bf = deState.bagFull
+        local now = GetTime and GetTime() or 0
+        if (now - (bf.lastSoundAt or -999)) < BAG_FULL_SOUND_COOLDOWN then
+            return
+        end
+        bf.lastSoundAt = now
+        if PlaySound then
+            local ok = pcall(PlaySound, 8959, "Master")
+            if not ok then
+                SafePlayAlert()
+            end
+            if C_Timer and C_Timer.After then
+                C_Timer.After(0.35, function()
+                    local sid = (SOUNDKIT and SOUNDKIT.READY_CHECK) or 8960
+                    local ok2 = pcall(PlaySound, sid, "Master")
+                    if not ok2 then pcall(PlaySound, sid) end
+                end)
+            end
+        else
+            SafePlayAlert()
+        end
+    end
+
+    local function FlashBagFullRaidWarning(mode, freeSlots, keepFree, waiting)
+        local bf = deState.bagFull
+        local now = GetTime and GetTime() or 0
+        if (now - (bf.lastRaidWarnAt or -999)) < 1.0 then
+            return
+        end
+        if not (RaidNotice_AddMessage and RaidWarningFrame) then
+            return
+        end
+        bf.lastRaidWarnAt = now
+        local msg
+        if mode == "inv_full" then
+            msg = "DE Stopped — Bag Space Full (Inventory is full)"
+        else
+            msg = string.format("DE / Mail Stopped — Bag Space Full (%d/%d free · %d waiting)", freeSlots, keepFree, waiting)
+        end
+        local color = (ChatTypeInfo and ChatTypeInfo["RAID_WARNING"]) or { r = 1.0, g = 0.28, b = 0.1 }
+        pcall(RaidNotice_AddMessage, RaidWarningFrame, msg, color)
+    end
+
+    function deState.IsInventoryFullError(errorType, msg)
+        if type(errorType) == "number" and not IsSecret(errorType) then
+            if LE_GAME_ERR_INV_FULL and errorType == LE_GAME_ERR_INV_FULL then
+                return true
+            end
+        end
+        if type(msg) == "string" and not IsSecret(msg) then
+            if ERR_INV_FULL and msg == ERR_INV_FULL then
+                return true
+            end
+            if msg:lower():find("inventory is full", 1, true) then
+                return true
+            end
+        end
+        return false
+    end
+
+    function deState.UpdateBagFullVisuals()
+        local bf = deState.bagFull
+        local mode = bf.mode
+        local freeSlots = bf.freeSlots or 0
+        local keepFree = bf.keepFree or 3
+        local waiting = bf.waiting or 0
+        local qCount = #deState.queue
+
+        -- Floating center-screen warning banner
+        local banner = ui.bagFullBanner
+        if banner then
+            if mode and not bf.dismissed then
+                if mode == "inv_full" then
+                    banner.titleFS:SetText("|cffff4433DE Stopped — Bag Space Full|r")
+                    banner.subFS:SetText("Inventory is full. Clear bags to continue disenchanting.")
+                else
+                    banner.titleFS:SetText("|cffff4433DE / Mail Stopped — Bag Space Full|r")
+                    banner.subFS:SetText(string.format("%d/%d free slots · %d mail waiting. Clear bags (or lower Keep Free) to resume.", freeSlots, keepFree, waiting))
+                end
+                banner:Show()
+            else
+                banner:Hide()
+            end
+        end
+
+        -- Persistent in-panel warning inside DE Queue & AH Mail
+        if ui.listBg then
+            if mode then
+                ui.listBg:SetBackdropBorderColor(1.0, 0.35, 0.15, 1.0)
+            else
+                ui.listBg:SetBackdropBorderColor(0.5, 0.5, 0.5, 0.9)
+            end
+        end
+
+        if ui.emptyText then
+            if qCount == 0 then
+                if mode == "inv_full" then
+                    ui.emptyText:SetTextColor(1, 1, 1, 1)
+                    ui.emptyText:SetText(string.format(
+                        "|cffff4433DE Stopped — Bag Space Full|r\n|cffffaa00Inventory is full (%d/%d free slots · %d mail waiting).|r\n|cffffffffClear bags to continue disenchanting.|r",
+                        freeSlots, keepFree, waiting
+                    ))
+                elseif mode == "mail_keepfree" then
+                    ui.emptyText:SetTextColor(1, 1, 1, 1)
+                    ui.emptyText:SetText(string.format(
+                        "|cffff4433DE / Mail Stopped — Bag Space Full|r\n|cffffaa00%d/%d free slots · %d mail waiting.|r\n|cffffffffClear bags (or lower Keep Free) to resume.|r",
+                        freeSlots, keepFree, waiting
+                    ))
+                else
+                    ui.emptyText:SetTextColor(0.5, 0.5, 0.5, 1)
+                    ui.emptyText:SetText("No disenchantable Uncommon gear (ilvl 26-65) in bags.")
+                end
+                ui.emptyText:Show()
+            else
+                ui.emptyText:Hide()
+            end
+        end
+
+        if ui.bagFullStrip and ui.bagFullStripText then
+            local showStrip = (mode ~= nil and qCount > 0)
+            if showStrip then
+                if mode == "inv_full" then
+                    ui.bagFullStripText:SetText(string.format(
+                        "|cffff4433Bag Space Full|r |cffffaa00— inventory is full (%d/%d free). Clear bags to continue DE.|r",
+                        freeSlots, keepFree
+                    ))
+                else
+                    ui.bagFullStripText:SetText(string.format(
+                        "|cffff4433Bag Space Full|r |cffffaa00(%d/%d free · %d mail waiting) — clear bags or lower Keep Free.|r",
+                        freeSlots, keepFree, waiting
+                    ))
+                end
+                ui.bagFullStrip:Show()
+            else
+                ui.bagFullStrip:Hide()
+            end
+            if not InCombat() and bf.stripShown ~= showStrip then
+                bf.stripShown = showStrip
+                if ui.frame then
+                    ui.frame:SetHeight(showStrip and 518 or 492)
+                end
+                if ui.deBtn then
+                    ui.deBtn:ClearAllPoints()
+                    if showStrip then
+                        ui.deBtn:SetPoint("TOPLEFT", ui.bagFullStrip, "BOTTOMLEFT", 0, -6)
+                    else
+                        ui.deBtn:SetPoint("TOPLEFT", ui.listBg, "BOTTOMLEFT", 0, -8)
+                    end
+                end
+            end
+        end
+    end
+
+    function deState.ClearBagFullAlert(clearInvFull)
+        local bf = deState.bagFull
+        if clearInvFull then
+            bf.invFullActive = false
+            bf.invFullFreeSlots = 0
+            bf.invFullQueueCount = 0
+        end
+        bf.mode = nil
+        bf.dismissed = false
+        bf.dismissedFreeSlots = nil
+        deState.UpdateBagFullVisuals()
+    end
+
+    function deState.EvaluateBagFullAlert(forceErrInvFull)
+        EnsureDEDB()
+        local bf = deState.bagFull
+        local freeSlots = CountFreeNormalSlots()
+        local keepFree = SalvagerTrackerDB.deKeepFreeSlots or 3
+        local mailboxOpen = mailState.open and (MailFrame and MailFrame:IsShown()) and true or false
+        local stopWindDown = IsMailStoppedForWindDown()
+        local waiting = (mailboxOpen and (mailState.running or freeSlots <= keepFree)) and CountWaitingBoughtMail() or 0
+        local qCount = #deState.queue
+
+        bf.freeSlots = freeSlots
+        bf.keepFree = keepFree
+        bf.waiting = waiting
+
+        -- Auto-clear ERR_INV_FULL when bags open up or new DE gear arrives after freeing space
+        if bf.invFullActive and not forceErrInvFull then
+            if freeSlots > (bf.invFullFreeSlots or 0)
+                or (qCount > (bf.invFullQueueCount or 0) and freeSlots > 0) then
+                bf.invFullActive = false
+                bf.invFullFreeSlots = 0
+                bf.invFullQueueCount = 0
+            end
+        end
+
+        local newMode = nil
+        if bf.invFullActive then
+            newMode = "inv_full"
+        elseif mailboxOpen
+            and mailState.running
+            and not stopWindDown
+            and not mailState.buffExpiredStopped
+            and freeSlots <= keepFree
+            and waiting > 0
+            and (mailState.pausedFull or freeSlots == 0)
+            and (qCount == 0 or freeSlots == 0) then
+            newMode = "mail_keepfree"
+        end
+
+        local prevMode = bf.mode
+        bf.mode = newMode
+
+        if not newMode then
+            bf.dismissed = false
+            bf.dismissedFreeSlots = nil
+        else
+            local now = GetTime and GetTime() or 0
+            local entered = (prevMode ~= newMode)
+            if entered then
+                bf.dismissed = false
+                bf.dismissedFreeSlots = nil
+                PlayBagFullSound()
+                FlashBagFullRaidWarning(newMode, freeSlots, keepFree, waiting)
+            elseif forceErrInvFull then
+                bf.dismissed = false
+                bf.dismissedFreeSlots = nil
+                if (now - (bf.lastSoundAt or -999)) >= BAG_FULL_SOUND_COOLDOWN then
+                    PlayBagFullSound()
+                    FlashBagFullRaidWarning(newMode, freeSlots, keepFree, waiting)
+                end
+            elseif bf.dismissed and bf.dismissedFreeSlots ~= nil and freeSlots < bf.dismissedFreeSlots then
+                bf.dismissed = false
+                bf.dismissedFreeSlots = nil
+            end
+        end
+
+        deState.UpdateBagFullVisuals()
+    end
 end
 
 local function ClearWindDownStatusNote()
@@ -984,7 +1245,7 @@ local function CheckMailBuffState()
         if wasWindDownRunning then
             mailState.buffExpiredStopped = true
             StopBulkMail("|cffff4444Buff expired — mail stopped|r", false)
-            print("|cffff4444[SalvagerTracker]|r Arcane Salvager buff expired — AH mail opener stopped.")
+            print("|cffff4444[Disenchanting Suite]|r Arcane Salvager buff expired — AH mail opener stopped.")
             return true
         end
         if wasWindDownStopped and RefreshMailUI then
@@ -1022,7 +1283,7 @@ local function CheckMailBuffState()
         mailState.lastWindDownSec = secLeft
         if mailState.running then
             StopBulkMail(string.format("|cffff6600Mail stopped (wind-down: %ds left)|r", secLeft), false)
-            print(string.format("|cffffaa00[SalvagerTracker]|r %ds left on Arcane Salvager — AH mail opener stopped so remaining bag items can finish disenchanting.", secLeft))
+            print(string.format("|cffffaa00[Disenchanting Suite]|r %ds left on Arcane Salvager — AH mail opener stopped so remaining bag items can finish disenchanting.", secLeft))
             return true
         elseif not wasStopped and RefreshMailUI then
             RefreshMailUI()
@@ -1041,7 +1302,7 @@ local function CheckMailBuffState()
         if not mailState.windDownAlerted then
             mailState.windDownAlerted = true
             SafePlayAlert()
-            print("|cffffaa00[SalvagerTracker]|r 2:30 left on Arcane Salvager — switched to 1-at-a-time wind-down mode.")
+            print("|cffffaa00[Disenchanting Suite]|r 2:30 left on Arcane Salvager — switched to 1-at-a-time wind-down mode.")
         end
         if RefreshMailUI then RefreshMailUI() end
         StepWindDownLoot()
@@ -1194,7 +1455,7 @@ end
 
 local function TakeOneBoughtMailItem()
     if not mailState.open or not (MailFrame and MailFrame:IsShown()) then
-        print("|cffffaa00[SalvagerTracker]|r Open the Mailbox first.")
+        print("|cffffaa00[Disenchanting Suite]|r Open the Mailbox first.")
         return
     end
     local stopWindDown, rem = IsMailStoppedForWindDown()
@@ -1202,7 +1463,7 @@ local function TakeOneBoughtMailItem()
         local secLeft = math.max(0, math.ceil(rem or 0))
         mailState.windDownStopped = true
         mailState.statusNote = string.format("|cffff6600Mail stopped (wind-down: %ds left)|r", secLeft)
-        print(string.format("|cffffaa00[SalvagerTracker]|r %ds left on Arcane Salvager — mail stopped for wind-down until buff refreshes or expires.", secLeft))
+        print(string.format("|cffffaa00[Disenchanting Suite]|r %ds left on Arcane Salvager — mail stopped for wind-down until buff refreshes or expires.", secLeft))
         if RefreshMailUI then RefreshMailUI() end
         return
     end
@@ -1211,7 +1472,7 @@ local function TakeOneBoughtMailItem()
     local freeSlots = CountFreeNormalSlots()
     if freeSlots <= keepFree then
         mailState.statusNote = string.format("|cffffaa00Need >%d free slots (%d free now)|r", keepFree, freeSlots)
-        print(string.format("|cffffaa00[SalvagerTracker]|r Keeping %d free bag slots (%d free now) — DE an item first.", keepFree, freeSlots))
+        print(string.format("|cffffaa00[Disenchanting Suite]|r Keeping %d free bag slots (%d free now) — DE an item first.", keepFree, freeSlots))
         if RefreshMailUI then RefreshMailUI() end
         return
     end
@@ -1321,8 +1582,82 @@ do
 
     local emptyFS = listBg:CreateFontString(nil, "OVERLAY", "GameFontDisable")
     emptyFS:SetPoint("CENTER")
+    emptyFS:SetWidth(392)
+    emptyFS:SetJustifyH("CENTER")
+    if emptyFS.SetWordWrap then emptyFS:SetWordWrap(true) end
     emptyFS:SetText("No disenchantable Uncommon gear (ilvl 26-65) in bags.")
     ui.emptyText = emptyFS
+
+    -- Compact warning strip anchored cleanly below listBg when items remain queued during a bag-full stop
+    local bagFullStrip = CreateFrame("Frame", nil, deFrame, "BackdropTemplate")
+    bagFullStrip:SetSize(418, 24)
+    bagFullStrip:SetPoint("TOPLEFT", listBg, "BOTTOMLEFT", 0, -6)
+    bagFullStrip:SetBackdrop({
+        bgFile = "Interface\\Buttons\\WHITE8x8",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        tile = false, edgeSize = 10,
+        insets = { left = 2, right = 2, top = 2, bottom = 2 }
+    })
+    bagFullStrip:SetBackdropColor(0.22, 0.04, 0.04, 0.96)
+    bagFullStrip:SetBackdropBorderColor(1.0, 0.35, 0.15, 1.0)
+    bagFullStrip:Hide()
+    local bagFullStripText = bagFullStrip:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    bagFullStripText:SetPoint("LEFT", 6, 0)
+    bagFullStripText:SetPoint("RIGHT", -6, 0)
+    bagFullStripText:SetJustifyH("CENTER")
+    if bagFullStripText.SetWordWrap then bagFullStripText:SetWordWrap(false) end
+    ui.bagFullStrip = bagFullStrip
+    ui.bagFullStripText = bagFullStripText
+
+    -- High-strata upper-center Bag Space Full banner (non-blocking, with Dismiss button)
+    local bfBanner = CreateFrame("Frame", "SalvagerTrackerBagFullBanner", UIParent, "BackdropTemplate")
+    bfBanner:SetSize(468, 66)
+    bfBanner:SetPoint("TOP", UIParent, "TOP", 0, -145)
+    bfBanner:SetFrameStrata("FULLSCREEN_DIALOG")
+    bfBanner:SetFrameLevel(260)
+    if bfBanner.SetToplevel then bfBanner:SetToplevel(true) end
+    bfBanner:SetBackdrop({
+        bgFile = "Interface\\Buttons\\WHITE8x8",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        tile = false, edgeSize = 14,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 }
+    })
+    bfBanner:SetBackdropColor(0.14, 0.04, 0.04, 0.96)
+    bfBanner:SetBackdropBorderColor(1.0, 0.35, 0.15, 1.0)
+    bfBanner:EnableMouse(true)
+    bfBanner:Hide()
+
+    local bfAccent = bfBanner:CreateTexture(nil, "ARTWORK")
+    bfAccent:SetColorTexture(1.0, 0.25, 0.15, 1.0)
+    bfAccent:SetWidth(4)
+    bfAccent:SetPoint("TOPLEFT", 4, -4)
+    bfAccent:SetPoint("BOTTOMLEFT", 4, 4)
+
+    local bfTitleFS = bfBanner:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    bfTitleFS:SetPoint("TOPLEFT", 16, -11)
+    bfTitleFS:SetPoint("RIGHT", -88, 0)
+    bfTitleFS:SetJustifyH("LEFT")
+    bfTitleFS:SetText("|cffff4433DE / Mail Stopped — Bag Space Full|r")
+    bfBanner.titleFS = bfTitleFS
+
+    local bfSubFS = bfBanner:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    bfSubFS:SetPoint("TOPLEFT", bfTitleFS, "BOTTOMLEFT", 0, -5)
+    bfSubFS:SetPoint("RIGHT", -88, 0)
+    bfSubFS:SetJustifyH("LEFT")
+    if bfSubFS.SetWordWrap then bfSubFS:SetWordWrap(true) end
+    bfBanner.subFS = bfSubFS
+
+    local bfDismissBtn = CreateFrame("Button", nil, bfBanner, "UIPanelButtonTemplate")
+    bfDismissBtn:SetSize(68, 22)
+    bfDismissBtn:SetPoint("RIGHT", -12, 0)
+    bfDismissBtn:SetText("Dismiss")
+    bfDismissBtn:SetScript("OnClick", function()
+        deState.bagFull.dismissed = true
+        deState.bagFull.dismissedFreeSlots = deState.bagFull.freeSlots
+        bfBanner:Hide()
+    end)
+    bfBanner.dismissBtn = bfDismissBtn
+    ui.bagFullBanner = bfBanner
 
     for i = 1, MAX_VISIBLE_ROWS do
         local rowBtn = CreateFrame("Button", nil, listBg)
@@ -1388,7 +1723,7 @@ do
                 if deState.preferredGuid == d.guid then
                     deState.preferredGuid = nil
                 end
-                print(string.format("|cffffaa00[SalvagerTracker]|r Added %s to Never DE list.", d.link or d.name or ("Item #" .. d.id)))
+                print(string.format("|cffffaa00[Disenchanting Suite]|r Added %s to Never DE list.", d.link or d.name or ("Item #" .. d.id)))
                 if ns.OnNoDisenchantChanged then
                     pcall(ns.OnNoDisenchantChanged, d.id)
                 end
@@ -1722,6 +2057,7 @@ do
         mailState.running = true
         mailState.pausedFull = false
         mailState.waitingUpdate = false
+        if deState.ClearBagFullAlert then deState.ClearBagFullAlert(false) end
         if SyncMailWatch then SyncMailWatch() end
         if CheckMailBuffState() then return end
         RefreshMailUI()
@@ -1735,17 +2071,19 @@ do
     keepMinus:SetScript("OnClick", function()
         EnsureDEDB()
         SalvagerTrackerDB.deKeepFreeSlots = math.max(0, (SalvagerTrackerDB.deKeepFreeSlots or 3) - 1)
-        RefreshMailUI()
+        if mailState.running and mailState.pausedFull and not IsMailStoppedForWindDown()
+            and CountFreeNormalSlots() > SalvagerTrackerDB.deKeepFreeSlots then
+            mailState.pausedFull = false
+            ScheduleNextMailStep(0.1)
+        else
+            RefreshMailUI()
+        end
     end)
 
     keepPlus:SetScript("OnClick", function()
         EnsureDEDB()
         SalvagerTrackerDB.deKeepFreeSlots = math.min(20, (SalvagerTrackerDB.deKeepFreeSlots or 3) + 1)
-        if mailState.running and mailState.pausedFull and not IsMailStoppedForWindDown() then
-            ScheduleNextMailStep(0.1)
-        else
-            RefreshMailUI()
-        end
+        RefreshMailUI()
     end)
 
     deFrame:SetScript("OnEnter", UpdateScrollBinding)
@@ -1873,6 +2211,9 @@ RefreshDEUI = function()
         end
     end
 
+    if deState.EvaluateBagFullAlert then
+        deState.EvaluateBagFullAlert(false)
+    end
     UpdateSecureDEButton()
     if RefreshNeverUI then RefreshNeverUI() end
 end
@@ -1895,6 +2236,7 @@ RefreshMailUI = function()
         if ui.mailStatusText then
             ui.mailStatusText:SetText(mailState.buffExpiredStopped and "|cffff4444Buff expired — mail stopped|r" or "|cff888888Mailbox closed|r")
         end
+        if deState.EvaluateBagFullAlert then deState.EvaluateBagFullAlert(false) end
         return
     end
 
@@ -1913,6 +2255,7 @@ RefreshMailUI = function()
         if ui.mailStatusText then
             ui.mailStatusText:SetText(string.format("|cffff6600Mail stopped (wind-down: %ds left)|r", secLeft))
         end
+        if deState.EvaluateBagFullAlert then deState.EvaluateBagFullAlert(false) end
         return
     end
 
@@ -1945,12 +2288,13 @@ RefreshMailUI = function()
             ui.mailStatusText:SetText(string.format("|cff55ccffReady (%d bought waiting · %d free slots)|r", waiting, freeSlots))
         end
     end
+    if deState.EvaluateBagFullAlert then deState.EvaluateBagFullAlert(false) end
 end
 
 function ns.ToggleDEFrame()
     if not ui.frame then return end
     if InCombat() then
-        print("|cffffaa00[SalvagerTracker]|r Cannot toggle the DE window during combat.")
+        print("|cffffaa00[Disenchanting Suite]|r Cannot toggle the DE window during combat.")
         return
     end
     if ui.frame:IsShown() then
@@ -2016,6 +2360,7 @@ for _, ev in ipairs({
     "MAIL_SHOW",
     "MAIL_CLOSED",
     "MAIL_INBOX_UPDATE",
+    "PLAYER_LOGOUT",
 }) do
     if ev == "UNIT_AURA" or ev:find("^UNIT_SPELLCAST") then
         if deEventFrame.RegisterUnitEvent then
@@ -2059,16 +2404,29 @@ deEventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
 
     elseif event == "PLAYER_REGEN_ENABLED" then
         deState.fighting = false
-        if (ui.frame and ui.frame:IsShown()) or mailState.open or mailState.running then
-            ScanDisenchantQueue()
-            RefreshDEUI()
+        local didAutoOpen = false
+        if mailState.pendingAutoOpen then
+            mailState.pendingAutoOpen = false
+            if mailState.open and deState.IsBatchSessionActive() and ui.frame and not ui.frame:IsShown() then
+                ui.frame:Show()
+                didAutoOpen = true
+            end
         end
-        UpdateScrollBinding()
+        if not didAutoOpen then
+            if (ui.frame and ui.frame:IsShown()) or mailState.open or mailState.running then
+                ScanDisenchantQueue()
+                RefreshDEUI()
+            end
+            UpdateScrollBinding()
+        end
 
     elseif event == "BAG_UPDATE_DELAYED" or event == "ITEM_LOCK_CHANGED" or event == "PLAYER_EQUIPMENT_CHANGED" then
         if (ui.frame and ui.frame:IsShown()) or mailState.open or mailState.running then
             ScanDisenchantQueue()
             RefreshDEUI()
+        elseif deState.bagFull.mode ~= nil and deState.EvaluateBagFullAlert then
+            ScanDisenchantQueue()
+            deState.EvaluateBagFullAlert(false)
         end
         if mailState.open then
             CheckMailBuffState()
@@ -2107,6 +2465,9 @@ deEventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
     elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
         if IsPlayerDisenchantEvent(arg1, arg3) then
             deState.casting = false
+            deState.bagFull.invFullActive = false
+            deState.bagFull.invFullFreeSlots = 0
+            deState.bagFull.invFullQueueCount = 0
             local c = deState.lastClick
             deState.lastClick = nil
             if c and (GetTime() - (c.at or 0)) <= 12.0 and c.guid then
@@ -2148,14 +2509,25 @@ deEventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
     elseif event == "UI_ERROR_MESSAGE" then
         local msg = arg2
         local c = deState.lastClick
-        if type(msg) == "string" and not IsSecret(msg) and c and (GetTime() - (c.at or 0)) <= 3.0 then
+        local isDEOrMailActive = mailState.running
+            or deState.casting
+            or (c and (GetTime() - (c.at or 0)) <= 4.0)
+        if isDEOrMailActive and deState.IsInventoryFullError and deState.IsInventoryFullError(arg1, msg) then
+            local bf = deState.bagFull
+            bf.invFullActive = true
+            bf.invFullFreeSlots = CountFreeNormalSlots()
+            bf.invFullQueueCount = #deState.queue
+            if deState.EvaluateBagFullAlert then
+                deState.EvaluateBagFullAlert(true)
+            end
+        elseif type(msg) == "string" and not IsSecret(msg) and c and (GetTime() - (c.at or 0)) <= 3.0 then
             if SPELL_FAILED_CANT_BE_DISENCHANTED and msg == SPELL_FAILED_CANT_BE_DISENCHANTED and c.id then
                 EnsureDEDB()
                 deState.lastClick = nil
                 deState.noDE[c.id] = true
                 local learnedName = SafeGetItemNameAndIcon(c.id, c.link)
                 SalvagerTrackerDB.noDE[c.id] = (type(learnedName) == "string" and learnedName ~= "") and learnedName or true
-                print(string.format("|cffffaa00[SalvagerTracker]|r Skipped un-disenchantable item (blacklisted): %s.", c.link or ("Item #" .. c.id)))
+                print(string.format("|cffffaa00[Disenchanting Suite]|r Skipped un-disenchantable item (blacklisted): %s.", c.link or ("Item #" .. c.id)))
                 if ns.OnNoDisenchantChanged then
                     pcall(ns.OnNoDisenchantChanged, c.id)
                 end
@@ -2172,14 +2544,37 @@ deEventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         mailState.statusNote = nil
         if SyncMailWatch then SyncMailWatch() end
         CheckMailBuffState()
-        RefreshMailUI()
+        if deState.IsBatchSessionActive() and ui.frame and not ui.frame:IsShown() then
+            if InCombatLockdown and InCombatLockdown() then
+                mailState.pendingAutoOpen = true
+                RefreshMailUI()
+            else
+                mailState.pendingAutoOpen = false
+                ui.frame:Show()
+            end
+        else
+            mailState.pendingAutoOpen = false
+            RefreshMailUI()
+        end
 
     elseif event == "MAIL_CLOSED" then
         mailState.open = false
+        mailState.pendingAutoOpen = false
         mailState.windDownAlerted = false
         mailState.windDownStopped = false
         mailState.lastWindDownSec = nil
         StopBulkMail(nil, false)
+        if deState.ClearBagFullAlert then deState.ClearBagFullAlert(true) end
+        if SyncMailWatch then SyncMailWatch() end
+
+    elseif event == "PLAYER_LOGOUT" then
+        mailState.open = false
+        mailState.pendingAutoOpen = false
+        mailState.windDownAlerted = false
+        mailState.windDownStopped = false
+        mailState.lastWindDownSec = nil
+        StopBulkMail(nil, false)
+        if deState.ClearBagFullAlert then deState.ClearBagFullAlert(true) end
         if SyncMailWatch then SyncMailWatch() end
 
     elseif event == "MAIL_INBOX_UPDATE" then
@@ -2207,6 +2602,9 @@ if ns and ns.sniperHooks then
 end
 
 function ns.OnBatchSessionChanged()
+    if not deState.IsBatchSessionActive() then
+        mailState.pendingAutoOpen = false
+    end
     CheckMailBuffState()
     if SyncMailWatch then
         SyncMailWatch()

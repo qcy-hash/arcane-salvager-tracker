@@ -1,8 +1,8 @@
 ## Interface: 16001
-## Title: Salvager Tracker
+## Title: Disenchanting Suite (Salvager Tracker)
 ## Notes: Arcane Salvager Market Prices & AH Mail Batch Profit Tracker
 ## Author: Hald Rock
-## Version: 4.3.2
+## Version: 5.0.1
 ## SavedVariables: SalvagerTrackerDB
 ## OptionalDeps: Auctionator, TradeSkillMaster
 
@@ -10,3 +10,4 @@ SalvagerTracker.lua
 Disenchant.lua
 pro.lua
 Guide.lua
+Auctioning.lua
