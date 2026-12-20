@@ -2,6 +2,14 @@
 
 All notable changes to **Disenchanting Suite** (formerly **Arcane Salvager Tracker**) will be documented in this file.
 
+## v5.0.2 (2026-12-20)
+
+- **Main Window `Auctions` Button (`SalvagerTracker.lua`, `Auctioning.lua`):** Added an **Auctions** button beside **DE / Mail** on the top row of `SalvagerTrackerMainFrame`, calling `ns.ToggleAuctionFrame()` (with a fallback chat notice if the module is unavailable).
+- **My Auctions Top Tab & Active Value Summary (`Auctioning.lua`):** Moved **All Auctions** to the top tab bar as **My Auctions** (keeping Scroll-to-Act disabled while viewing it), removed the secondary sub-tab buttons from the cancel panel, updated the top banner to preview the selected active auction (or a neutral summary when none is selected), and reused `ah.GetOwnedValueSummary()` to show both `TOTAL SOLD` and `ACTIVE` net values (after the 5% AH cut) alongside `showing X-Y of Z`.
+- **Auto-Open on AH (`Auctioning.lua`):** Added an **Auto-Open** checkbox (`SalvagerTrackerDB.auctioning.autoOpenOnAH`, default `false`) in the top-right header of `SalvagerTrackerAuctionFrame` to automatically open the Auctioning window when the Auction House opens out of combat.
+- **CANCEL Tab Auto-Scan & POST Toolbar Polish (`Auctioning.lua`):** Switching to **CANCEL** now automatically starts the owned and commodity cancel scan when the Auction House is open and no scan is already running (keeping **Scan Cancels** for manual re-scans), and widened the **POST** toolbar `Mode` button (`84` -> `106px`) so `"Mode: MATCH"` fits cleanly inside its border.
+- **Faster Posting Responsiveness (`Auctioning.lua`):** Removed the blocking throttle-ready check before hardware-event `PostCommodity` and `ConfirmPostCommodity` calls (preserving the in-flight busy guard, two-step confirmation, floor checks, and bag-slot verification), registered `AUCTION_HOUSE_POST_ERROR` for immediate recovery, tightened read-pause/retry/timeout windows (`POST_READ_PAUSE_SEC` `1.5s` -> `0.5s` and `0s` after creation or while awaiting confirmation; `REPLY_TIMEOUT` `2.5s` -> `2.0s`; `POST_BUSY_TIMEOUT` `6.0s` -> `3.5s`; queue pump retry `0.25s` -> `0.1s`), debounced **POST**-tab owned refreshes (`1.5s`) after posting bursts, and restricted post-event row rebuilds to the active tab.
+
 ## v5.0.1 (2026-12-20)
 
 - **Disenchanting Suite Rebrand:** Updated `.toc` title, main window header, draggable AH launcher button (dynamic width), Guide header/text, and 48 `[Disenchanting Suite]` chat prefixes (folder, `SalvagerTracker.toc`, `SalvagerTrackerDB`, and `Arcane Salvager` buff/timer/craft-cost names preserved).

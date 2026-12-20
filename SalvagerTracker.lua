@@ -9,7 +9,7 @@ local function GetAddonVersion()
     elseif GetAddOnMetadata then
         ver = GetAddOnMetadata(ADDON_NAME, "Version")
     end
-    return (type(ver) == "string" and ver ~= "") and ver or "5.0.1"
+    return (type(ver) == "string" and ver ~= "") and ver or "5.0.2"
 end
 
 local ADDON_VERSION = GetAddonVersion()
@@ -50,7 +50,10 @@ local MATS = {
     LG_BRILLIANT    = 14344,
 }
 
--- Ordered list matching the Google Sheet price table
+-- Ordered list matching the Google Sheet price table (15 rows for iLvl 26-65 brackets).
+-- G_MAGIC (10939) is intentionally excluded to keep the Market Prices table at 15 rows
+-- within the 340px column divider; L_MAGIC/G_MAGIC (10938/10939) remain in MATS,
+-- MAT_NAMES, LESSER_TO_GREATER, and matScan SCAN_IDS for scanning and valuation fallbacks.
 local PRICE_DISPLAY_LIST = {
     { id = MATS.SOUL_DUST,     name = "Soul Dust",              color = "|cffffffff" },
     { id = MATS.VISION_DUST,   name = "Vision Dust",            color = "|cffffffff" },
@@ -1129,6 +1132,20 @@ deMailBtn:SetSize(82, 24)
 deMailBtn:SetPoint("LEFT", tabHistoryBtn, "RIGHT", 6, 0)
 deMailBtn:SetText("DE / Mail")
 
+do
+    local auctionsBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+    auctionsBtn:SetSize(78, 24)
+    auctionsBtn:SetPoint("LEFT", deMailBtn, "RIGHT", 6, 0)
+    auctionsBtn:SetText("Auctions")
+    auctionsBtn:SetScript("OnClick", function()
+        if ns.ToggleAuctionFrame then
+            ns.ToggleAuctionFrame()
+        else
+            print("[Disenchanting Suite] Auctioning module is not loaded.")
+        end
+    end)
+end
+
 local scanMatsBtn = CreateFrame("Button", "SalvagerTrackerScanMatsButton", frame, "UIPanelButtonTemplate")
 scanMatsBtn:SetSize(106, 24)
 scanMatsBtn:SetPoint("TOPRIGHT", -16, -40)
@@ -1343,7 +1360,7 @@ bottomHint:SetPoint("BOTTOMLEFT", 4, 2)
 bottomHint:SetWidth(694)
 bottomHint:SetJustifyH("LEFT")
 if bottomHint.SetWordWrap then bottomHint:SetWordWrap(false) end
-bottomHint:SetText("/st low 85 | /st high 120 | /st target <name> <silver|clear>  •  Alerts >= High% (bags/bank)")
+bottomHint:SetText("/ds low 85 | /ds high 120 | /ds target <name> <silver|clear>  (or /st)  •  Alerts >= High% (bags/bank)")
 
 do
     local guideBtn = CreateFrame("Button", nil, sniperPanel, "UIPanelButtonTemplate")

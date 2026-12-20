@@ -74,6 +74,8 @@ local deState = {
         freeSlots = 0,
         keepFree = 3,
         waiting = 0,
+        stripShown = false,
+        pendingStripSync = false,
     },
 }
 
@@ -1103,21 +1105,43 @@ do
                         freeSlots, keepFree, waiting
                     ))
                 end
-                ui.bagFullStrip:Show()
-            else
-                ui.bagFullStrip:Hide()
             end
-            if not InCombat() and bf.stripShown ~= showStrip then
-                bf.stripShown = showStrip
-                if ui.frame then
-                    ui.frame:SetHeight(showStrip and 518 or 492)
-                end
-                if ui.deBtn then
-                    ui.deBtn:ClearAllPoints()
+            if InCombat() then
+                if bf.stripShown ~= showStrip then
+                    -- Defer frame resize and deBtn re-anchor until PLAYER_REGEN_ENABLED.
+                    -- Keep the strip hidden if deBtn is still anchored directly beneath listBg
+                    -- so it does not overlap the secure button during combat.
+                    bf.pendingStripSync = true
+                    if not showStrip or not bf.stripShown then
+                        ui.bagFullStrip:Hide()
+                    end
+                else
+                    bf.pendingStripSync = false
                     if showStrip then
-                        ui.deBtn:SetPoint("TOPLEFT", ui.bagFullStrip, "BOTTOMLEFT", 0, -6)
+                        ui.bagFullStrip:Show()
                     else
-                        ui.deBtn:SetPoint("TOPLEFT", ui.listBg, "BOTTOMLEFT", 0, -8)
+                        ui.bagFullStrip:Hide()
+                    end
+                end
+            else
+                bf.pendingStripSync = false
+                if showStrip then
+                    ui.bagFullStrip:Show()
+                else
+                    ui.bagFullStrip:Hide()
+                end
+                if bf.stripShown ~= showStrip then
+                    bf.stripShown = showStrip
+                    if ui.frame then
+                        ui.frame:SetHeight(showStrip and 518 or 492)
+                    end
+                    if ui.deBtn then
+                        ui.deBtn:ClearAllPoints()
+                        if showStrip then
+                            ui.deBtn:SetPoint("TOPLEFT", ui.bagFullStrip, "BOTTOMLEFT", 0, -6)
+                        else
+                            ui.deBtn:SetPoint("TOPLEFT", ui.listBg, "BOTTOMLEFT", 0, -8)
+                        end
                     end
                 end
             end
@@ -2418,6 +2442,9 @@ deEventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
                 RefreshDEUI()
             end
             UpdateScrollBinding()
+        end
+        if deState.bagFull.pendingStripSync and deState.UpdateBagFullVisuals then
+            deState.UpdateBagFullVisuals()
         end
 
     elseif event == "BAG_UPDATE_DELAYED" or event == "ITEM_LOCK_CHANGED" or event == "PLAYER_EQUIPMENT_CHANGED" then

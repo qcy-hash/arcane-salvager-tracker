@@ -1,5 +1,5 @@
 -- =============================================================================
--- Arcane Salvager Tracker — Auctioning.lua (Private Local Module, v1)
+-- Disenchanting Suite (SalvagerTracker) — Auctioning.lua
 -- Cleanly separated POST (Pure Trickle Posting) and CANCEL (TSM-style fast
 -- Cancel Queue + All Auctions sub-view) using WoW Forever (16001) C_AuctionHouse.
 -- Hardware-event only for all posting and canceling calls.
@@ -96,10 +96,10 @@ A.DROP_REST_SEC = 1.5
 A.DROP_REST_ESCALATED_SEC = 3.0
 A.DROP_ESCALATE_WINDOW_SEC = 4.0
 A.DROP_CLEAR_MIN_SEC = 0.8
-A.POST_READ_PAUSE_SEC = 1.5
+A.POST_READ_PAUSE_SEC = 0.5
 A.FRESH_MIN = 0.1
-A.REPLY_TIMEOUT = 2.5
-A.POST_BUSY_TIMEOUT = 6.0
+A.REPLY_TIMEOUT = 2.0
+A.POST_BUSY_TIMEOUT = 3.5
 A.VERIFY_TIMEOUT = 6.0
 A.CANCEL_FRESH_SEC = 10.0
 A.DEFAULT_DEPOSIT_RATIOS = { [1] = 0.05, [2] = 0.15, [3] = 0.30 }
@@ -117,10 +117,12 @@ A.DEFAULT_CHUNKS = {
     [11137] = 50, -- Vision Dust
     [11176] = 50, -- Dream Dust
     [16204] = 50, -- Illusion Dust
+    [10939] = 5,  -- Greater Magic Essence
     [11082] = 5,  -- Greater Astral Essence
     [11135] = 5,  -- Greater Mystic Essence
     [11175] = 5,  -- Greater Nether Essence
     [16203] = 5,  -- Greater Eternal Essence
+    [10938] = 5,  -- Lesser Magic Essence
     [10998] = 5,  -- Lesser Astral Essence
     [11134] = 5,  -- Lesser Mystic Essence
     [11174] = 5,  -- Lesser Nether Essence
@@ -194,6 +196,7 @@ do
         if db.trickleAutoCheck == nil then db.trickleAutoCheck = true end
         if db.trickleScroll == nil then db.trickleScroll = true end
         if db.postLoopEnabled == nil then db.postLoopEnabled = false end
+        if db.autoOpenOnAH == nil then db.autoOpenOnAH = false end
         if type(db.items) ~= "table" then db.items = {} end
         return db
     end
@@ -887,16 +890,17 @@ do
             return
         end
         local isCancelEntry = (nextEntry and nextEntry.source == "cancel") and true or false
-        if not isCancelEntry and (state.pendingPost or GetTime() < (state.postReadPauseUntil or 0)) then
+        local postInFlight = state.pendingPost and not state.pendingPost.needsConfirm
+        if not isCancelEntry and (postInFlight or GetTime() < (state.postReadPauseUntil or 0)) then
             if C_Timer and C_Timer.After then
-                C_Timer.After(0.25, ah.PumpSearchQueue)
+                C_Timer.After(0.1, ah.PumpSearchQueue)
             end
             return
         end
         if not ah.ThrottleReady(true) then
             ui.RefreshStatusOnly()
             if C_Timer and C_Timer.After then
-                C_Timer.After(0.25, ah.PumpSearchQueue)
+                C_Timer.After(0.1, ah.PumpSearchQueue)
             end
             return
         end
@@ -1497,8 +1501,12 @@ do
             if state.pendingPost == p and not p.needsConfirm then
                 state.pendingPost = nil
                 state.postBusyUntil = 0
-                post.RebuildRows()
-                trickle.RebuildRows()
+                state.postReadPauseUntil = 0
+                if state.activeTab == "trickle" then
+                    trickle.RebuildRows()
+                elseif state.activeTab == "post" then
+                    post.RebuildRows()
+                end
                 ui.RefreshAll()
             end
         end)
@@ -1519,14 +1527,8 @@ do
             return false
         end
 
-        -- Handle pending confirmation first (require lock ready to prevent dropped messages)
+        -- Handle pending confirmation first (send immediately on hardware click; busy guard prevents overlap)
         if state.pendingPost and state.pendingPost.needsConfirm then
-            if not ah.IsCancelThrottleReady() then
-                state.postStatusMsg = "Waiting for AH (~0.5s)..."
-                state.postStatusUntil = GetTime() + 1.2
-                ui.RefreshAll()
-                return false
-            end
             local p = state.pendingPost
             state.pendingPost = nil
             if not ah.VerifySlotItem(p.bag, p.slot, p.itemID) then
@@ -1613,13 +1615,6 @@ do
             util.Print(target.name .. " is below floor price — blocked (Floor is ON).")
             return false
         end
-        -- Require AH lock ready before posting (hardware-event POST priority, zero dropped messages)
-        if not ah.IsCancelThrottleReady() then
-            state.postStatusMsg = "Waiting for AH (~0.5s)..."
-            state.postStatusUntil = GetTime() + 1.2
-            ui.RefreshAll()
-            return false
-        end
         local bag, slot = ah.FindUnlockedBagSlot(target.itemID)
         if not bag or not slot then
             util.Print("No unlocked bag slot found for " .. target.name .. ".")
@@ -1664,7 +1659,8 @@ do
             needsConfirm = needsConfirm and true or false,
         }
         if needsConfirm then
-            -- Re-verify bag slot immediately before confirming or wait for next click
+            -- Waiting on user confirmation click, not the server — don't stall background reads.
+            state.postReadPauseUntil = 0
             util.Print("Click POST NEXT again to confirm " .. target.name .. " x" .. qty .. ".")
             ui.RefreshAll()
             return true
@@ -1751,165 +1747,162 @@ do
                     local bagCount = ah.GetBagCount(itemID)
                     if bagCount > 0 then
                         state.trickleSessionItems[itemID] = true
-                    end
-                    local livePrice, baseline, baselineSrc = 0, 0, "None"
-                    if ns.GetMaterialPrice then livePrice = ns.GetMaterialPrice(itemID) or 0 end
-                    if ns.GetMaterialBaseline then
-                        baseline, baselineSrc = ns.GetMaterialBaseline(itemID)
-                        baseline = baseline or 0
-                    end
-                    local hasBase = (baseline and baseline > 0) and true or false
-                    local customMin = (cfg.trickleMinCopper and cfg.trickleMinCopper > 0) and math.floor(cfg.trickleMinCopper) or 0
-                    -- Floor precedence: per-item custom Min Price ALWAYS overrides global TRICKLE Floor % (and works with no baseline).
-                    local activeFloor, floorSource = nil, "none"
-                    if customMin > 0 then
-                        activeFloor = customMin
-                        floorSource = "custom"
-                    elseif enforceFloor and hasBase then
-                        activeFloor = math.floor((baseline * (trickleFloorPct / 100)) + 0.5)
-                        floorSource = "pct"
-                    end
-                    local floorCopper = activeFloor or 0
-                    local snap = state.market[itemID]
-                    local hasLivePrice = (snap and snap.low and snap.low > 0) or (livePrice and livePrice > 0)
-                    local held, holdInfo = util.IsHeld(itemID)
-                    local dur = util.GetItemDuration(itemID)
-                    local unitPrice, compLow = post.ComputeTargetPrice(itemID, baseline, livePrice, trickleMode)
-                    local marketRef = compLow or (livePrice and livePrice > 0 and livePrice) or 0
-                    local belowFloor = (hasLivePrice and activeFloor ~= nil and marketRef > 0 and marketRef < activeFloor)
-                    local atMin = false
-                    -- Clamp undercut target so it NEVER drops below activeFloor (holds/matches at Min Price).
-                    if activeFloor and not belowFloor and unitPrice > 0 and unitPrice < activeFloor then
-                        unitPrice = activeFloor
-                        atMin = true
-                    elseif activeFloor and not belowFloor and compLow and compLow == activeFloor and trickleMode == "undercut" then
-                        atMin = true
-                    end
-                    local postQty = (bagCount > 0) and math.min(bagCount, cfg.chunkSize) or 0
-                    local deposit = ah.CalcDeposit(itemID, dur, math.max(1, postQty > 0 and postQty or cfg.chunkSize))
-                    local hasOwn, isUndercut, ownQty, ownLow, isVerifying, checkedCount, ignoredCount = ah.GetOwnedStatusForItem(itemID, db.trickleCheckLast)
-                    local refCheckPrice = compLow or (livePrice and livePrice > 0 and livePrice) or unitPrice or 0
-                    local pctOfBaseline = (hasBase and refCheckPrice > 0)
-                        and math.floor(((refCheckPrice / baseline) * 100) + 0.5) or nil
-                    local belowBaseline = (hasLivePrice and hasBase and refCheckPrice < baseline)
-                    local cheaperCount = (isUndercut and ownLow) and ah.GetCheaperCount(itemID, ownLow) or 0
-                    local isChecking = state.searchInflight and state.searchInflight.kind == "commodity" and state.searchInflight.itemID == itemID
-
-                    local status, statusColor, canPost = "READY", "|cff4ade80", false
-                    if held then
-                        status = (type(holdInfo) == "number") and ("HELD " .. util.FormatTimeLeft(holdInfo)) or "HELD"
-                        statusColor = "|cff999999"
-                    elseif bagCount == 0 then
-                        status = "OUT OF STOCK"
-                        statusColor = "|cff9ca3af"
-                    elseif isVerifying then
-                        status = "VERIFYING..."
-                        statusColor = "|cff38bdf8"
-                    elseif not hasLivePrice or unitPrice <= 0 then
-                        status = "UNSCANNED"
-                        statusColor = "|cff9ca3af"
-                    elseif floorSource == "none" and not hasBase and enforceFloor then
-                        -- Safe default: block unbaselined items while TRICKLE Floor is ON unless custom Min Price is set
-                        status = "NO BASE"
-                        statusColor = "|cffffb84d"
-                    elseif belowFloor then
-                        if floorSource == "custom" then
-                            status = "BELOW MIN"
-                        else
-                            status = pctOfBaseline and ("BELOW (" .. pctOfBaseline .. "%)") or "WAIT HIGH"
+                        local livePrice, baseline, baselineSrc = 0, 0, "None"
+                        if ns.GetMaterialPrice then livePrice = ns.GetMaterialPrice(itemID) or 0 end
+                        if ns.GetMaterialBaseline then
+                            baseline, baselineSrc = ns.GetMaterialBaseline(itemID)
+                            baseline = baseline or 0
                         end
-                        statusColor = "|cffff5555"
-                    elseif not hasOwn then
-                        if atMin then
-                            status = "READY (AT MIN)"
-                            statusColor = "|cffffd700"
-                        elseif not hasBase and floorSource == "none" then
-                            status = "READY (NO BASE)"
+                        local hasBase = (baseline and baseline > 0) and true or false
+                        local customMin = (cfg.trickleMinCopper and cfg.trickleMinCopper > 0) and math.floor(cfg.trickleMinCopper) or 0
+                        -- Floor precedence: per-item custom Min Price ALWAYS overrides global TRICKLE Floor % (and works with no baseline).
+                        local activeFloor, floorSource = nil, "none"
+                        if customMin > 0 then
+                            activeFloor = customMin
+                            floorSource = "custom"
+                        elseif enforceFloor and hasBase then
+                            activeFloor = math.floor((baseline * (trickleFloorPct / 100)) + 0.5)
+                            floorSource = "pct"
+                        end
+                        local floorCopper = activeFloor or 0
+                        local snap = state.market[itemID]
+                        local hasLivePrice = (snap and snap.low and snap.low > 0) or (livePrice and livePrice > 0)
+                        local held, holdInfo = util.IsHeld(itemID)
+                        local dur = util.GetItemDuration(itemID)
+                        local unitPrice, compLow = post.ComputeTargetPrice(itemID, baseline, livePrice, trickleMode)
+                        local marketRef = compLow or (livePrice and livePrice > 0 and livePrice) or 0
+                        local belowFloor = (hasLivePrice and activeFloor ~= nil and marketRef > 0 and marketRef < activeFloor)
+                        local atMin = false
+                        -- Clamp undercut target so it NEVER drops below activeFloor (holds/matches at Min Price).
+                        if activeFloor and not belowFloor and unitPrice > 0 and unitPrice < activeFloor then
+                            unitPrice = activeFloor
+                            atMin = true
+                        elseif activeFloor and not belowFloor and compLow and compLow == activeFloor and trickleMode == "undercut" then
+                            atMin = true
+                        end
+                        local postQty = (bagCount > 0) and math.min(bagCount, cfg.chunkSize) or 0
+                        local deposit = ah.CalcDeposit(itemID, dur, math.max(1, postQty > 0 and postQty or cfg.chunkSize))
+                        local hasOwn, isUndercut, ownQty, ownLow, isVerifying, checkedCount, ignoredCount = ah.GetOwnedStatusForItem(itemID, db.trickleCheckLast)
+                        local refCheckPrice = compLow or (livePrice and livePrice > 0 and livePrice) or unitPrice or 0
+                        local pctOfBaseline = (hasBase and refCheckPrice > 0)
+                            and math.floor(((refCheckPrice / baseline) * 100) + 0.5) or nil
+                        local belowBaseline = (hasLivePrice and hasBase and refCheckPrice < baseline)
+                        local cheaperCount = (isUndercut and ownLow) and ah.GetCheaperCount(itemID, ownLow) or 0
+                        local isChecking = state.searchInflight and state.searchInflight.kind == "commodity" and state.searchInflight.itemID == itemID
+
+                        local status, statusColor, canPost = "READY", "|cff4ade80", false
+                        if held then
+                            status = (type(holdInfo) == "number") and ("HELD " .. util.FormatTimeLeft(holdInfo)) or "HELD"
+                            statusColor = "|cff999999"
+                        elseif isVerifying then
+                            status = "VERIFYING..."
+                            statusColor = "|cff38bdf8"
+                        elseif not hasLivePrice or unitPrice <= 0 then
+                            status = "UNSCANNED"
+                            statusColor = "|cff9ca3af"
+                        elseif floorSource == "none" and not hasBase and enforceFloor then
+                            -- Safe default: block unbaselined items while TRICKLE Floor is ON unless custom Min Price is set
+                            status = "NO BASE"
                             statusColor = "|cffffb84d"
+                        elseif belowFloor then
+                            if floorSource == "custom" then
+                                status = "BELOW MIN"
+                            else
+                                status = pctOfBaseline and ("BELOW (" .. pctOfBaseline .. "%)") or "WAIT HIGH"
+                            end
+                            statusColor = "|cffff5555"
+                        elseif not hasOwn then
+                            if atMin then
+                                status = "READY (AT MIN)"
+                                statusColor = "|cffffd700"
+                            elseif not hasBase and floorSource == "none" then
+                                status = "READY (NO BASE)"
+                                statusColor = "|cffffb84d"
+                            else
+                                status = "READY"
+                                statusColor = "|cff4ade80"
+                            end
+                            canPost = true
+                        elseif isUndercut then
+                            if atMin then
+                                status = "UNDERCUT -> MIN"
+                                statusColor = "|cffff9f43"
+                            else
+                                status = (cheaperCount > 0) and ("UNDERCUT (" .. util.FormatCount(cheaperCount) .. ")") or "UNDERCUT"
+                                statusColor = "|cffff9f43"
+                            end
+                            canPost = true
                         else
-                            status = "READY"
+                            status = atMin and "WAITING (AT MIN)" or "WAITING"
                             statusColor = "|cff4ade80"
                         end
-                        canPost = true
-                    elseif isUndercut then
-                        if atMin then
-                            status = "UNDERCUT -> MIN"
-                            statusColor = "|cffff9f43"
-                        else
-                            status = (cheaperCount > 0) and ("UNDERCUT (" .. util.FormatCount(cheaperCount) .. ")") or "UNDERCUT"
-                            statusColor = "|cffff9f43"
-                        end
-                        canPost = true
-                    else
-                        status = atMin and "WAITING (AT MIN)" or "WAITING"
-                        statusColor = "|cff4ade80"
-                    end
 
-                    -- Gentle audio cues:
-                    -- 1) Transition from BELOW MIN / BELOW FLOOR back to >= activeFloor (price recovery chime)
-                    -- 2) Transition into UNDERCUT while >= activeFloor (never during VERIFYING...)
-                    local prevBelow = state.lastBelowFloorState[itemID]
-                    if not isVerifying and not held and bagCount > 0 and hasLivePrice and activeFloor ~= nil then
-                        if prevBelow == true and not belowFloor then
-                            util.PlayGentleAlert()
+                        -- Gentle audio cues:
+                        -- 1) Transition from BELOW MIN / BELOW FLOOR back to >= activeFloor (price recovery chime)
+                        -- 2) Transition into UNDERCUT while >= activeFloor (never during VERIFYING...)
+                        local prevBelow = state.lastBelowFloorState[itemID]
+                        if not isVerifying and not held and bagCount > 0 and hasLivePrice and activeFloor ~= nil then
+                            if prevBelow == true and not belowFloor then
+                                util.PlayGentleAlert()
+                            end
+                            state.lastBelowFloorState[itemID] = belowFloor and true or false
+                        elseif activeFloor == nil then
+                            state.lastBelowFloorState[itemID] = nil
                         end
-                        state.lastBelowFloorState[itemID] = belowFloor and true or false
-                    elseif activeFloor == nil then
-                        state.lastBelowFloorState[itemID] = nil
-                    end
 
-                    local prev = state.lastUndercutState[itemID]
-                    if not isVerifying and not held and bagCount > 0 then
-                        local floorAllows = (activeFloor ~= nil and not belowFloor) or (activeFloor == nil and (not enforceFloor or hasBase))
-                        if isUndercut and prev == false and hasLivePrice and floorAllows then
-                            util.PlayGentleAlert()
+                        local prev = state.lastUndercutState[itemID]
+                        if not isVerifying and not held and bagCount > 0 then
+                            local floorAllows = (activeFloor ~= nil and not belowFloor) or (activeFloor == nil and (not enforceFloor or hasBase))
+                            if isUndercut and prev == false and hasLivePrice and floorAllows then
+                                util.PlayGentleAlert()
+                            end
+                            state.lastUndercutState[itemID] = isUndercut and true or false
+                        elseif isVerifying then
+                            state.lastUndercutState[itemID] = nil
                         end
-                        state.lastUndercutState[itemID] = isUndercut and true or false
-                    elseif isVerifying then
-                        state.lastUndercutState[itemID] = nil
-                    end
 
-                    table.insert(rows, {
-                        itemID = itemID,
-                        name = m.name,
-                        color = m.color or "|cffffffff",
-                        cfg = cfg,
-                        bagCount = bagCount,
-                        baseline = baseline,
-                        baselineSrc = baselineSrc,
-                        hasBase = hasBase,
-                        pctOfBaseline = pctOfBaseline,
-                        activeFloor = activeFloor,
-                        floorSource = floorSource,
-                        floorCopper = floorCopper,
-                        customMin = customMin,
-                        atMin = atMin,
-                        trickleFloorPct = trickleFloorPct,
-                        belowFloor = belowFloor,
-                        belowBaseline = belowBaseline,
-                        enforceFloor = enforceFloor,
-                        hasLivePrice = hasLivePrice,
-                        unitPrice = unitPrice,
-                        compLow = compLow,
-                        compSeller = (snap and snap.seller) or "?",
-                        checkedAt = snap and snap.at or nil,
-                        isChecking = isChecking,
-                        duration = dur,
-                        postQty = postQty,
-                        deposit = deposit,
-                        held = held,
-                        hasOwn = hasOwn,
-                        ownQty = ownQty,
-                        ownLow = ownLow,
-                        checkedCount = checkedCount or 0,
-                        ignoredCount = ignoredCount or 0,
-                        isUndercut = isUndercut,
-                        isVerifying = isVerifying,
-                        cheaperCount = cheaperCount,
-                        status = status,
-                        statusColor = statusColor,
-                        canPost = canPost,
-                    })
+                        table.insert(rows, {
+                            itemID = itemID,
+                            name = m.name,
+                            color = m.color or "|cffffffff",
+                            cfg = cfg,
+                            bagCount = bagCount,
+                            baseline = baseline,
+                            baselineSrc = baselineSrc,
+                            hasBase = hasBase,
+                            pctOfBaseline = pctOfBaseline,
+                            activeFloor = activeFloor,
+                            floorSource = floorSource,
+                            floorCopper = floorCopper,
+                            customMin = customMin,
+                            atMin = atMin,
+                            trickleFloorPct = trickleFloorPct,
+                            belowFloor = belowFloor,
+                            belowBaseline = belowBaseline,
+                            enforceFloor = enforceFloor,
+                            hasLivePrice = hasLivePrice,
+                            unitPrice = unitPrice,
+                            compLow = compLow,
+                            compSeller = (snap and snap.seller) or "?",
+                            checkedAt = snap and snap.at or nil,
+                            isChecking = isChecking,
+                            duration = dur,
+                            postQty = postQty,
+                            deposit = deposit,
+                            held = held,
+                            hasOwn = hasOwn,
+                            ownQty = ownQty,
+                            ownLow = ownLow,
+                            checkedCount = checkedCount or 0,
+                            ignoredCount = ignoredCount or 0,
+                            isUndercut = isUndercut,
+                            isVerifying = isVerifying,
+                            cheaperCount = cheaperCount,
+                            status = status,
+                            statusColor = statusColor,
+                            canPost = canPost,
+                        })
+                    end
                 end
             end
         end
@@ -1959,7 +1952,7 @@ do
         end
         local ids = {}
         for _, r in ipairs(state.trickleRows) do
-            if not r.held and (r.bagCount > 0 or r.hasOwn) then
+            if not r.held and r.bagCount > 0 then
                 table.insert(ids, r.itemID)
             end
         end
@@ -1971,7 +1964,7 @@ do
             for _, id in ipairs(ids) do
                 ah.QueueSearch(id, "trickle", true, false, "trickle")
             end
-            if #ids > 0 or #(state.ownedActive or {}) > 0 then
+            if #ids > 0 then
                 ah.QueueOwned("trickle", false, "trickle")
             end
         end
@@ -2358,7 +2351,7 @@ do
     ui.UpdateScrollOverride = UpdateScrollOverride
 
     function ui.SetTab(tab)
-        if tab ~= "post" and tab ~= "trickle" and tab ~= "cancel" then return end
+        if tab ~= "post" and tab ~= "trickle" and tab ~= "cancel" and tab ~= "myauctions" then return end
         if tab ~= "trickle" then
             trickle.StopAutoTimer()
             ah.PurgeSource("trickle")
@@ -2366,20 +2359,31 @@ do
         else
             ui.ClearScrollOverride()
         end
-        state.activeTab = tab
-        if tab == "post" then
-            post.RebuildRows()
+        if tab == "myauctions" then
+            state.activeTab = "cancel"
+            state.cancelSubTab = "all"
             if ah.IsOpen() and not state.ownedLoaded then
-                ah.QueueOwned("post_open", false, "post")
-            end
-        elseif tab == "trickle" then
-            trickle.RebuildRows()
-            if ah.IsOpen() and state.frame and state.frame:IsShown() then
-                trickle.StartAutoTimer()
+                ah.QueueOwned("myauctions_open", true, "cancel")
             end
         elseif tab == "cancel" then
-            if ah.IsOpen() and not state.ownedLoaded then
-                ah.QueueOwned("cancel_open", true, "cancel")
+            state.activeTab = "cancel"
+            state.cancelSubTab = "log"
+            if ah.IsOpen() and not state.cancelScanActive then
+                cancel.StartScan()
+                return
+            end
+        else
+            state.activeTab = tab
+            if tab == "post" then
+                post.RebuildRows()
+                if ah.IsOpen() and not state.ownedLoaded then
+                    ah.QueueOwned("post_open", false, "post")
+                end
+            elseif tab == "trickle" then
+                trickle.RebuildRows()
+                if ah.IsOpen() and state.frame and state.frame:IsShown() then
+                    trickle.StartAutoTimer()
+                end
             end
         end
         ui.RefreshAll()
@@ -2412,7 +2416,7 @@ do
         closeBtn:SetPoint("TOPRIGHT", -4, -4)
         closeBtn:SetScript("OnClick", function() f:Hide() end)
 
-        -- Main tabs (strictly separated POST | TRICKLE | CANCEL)
+        -- Main tabs (strictly separated POST | TRICKLE | CANCEL | My Auctions)
         local tabPost = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
         tabPost:SetSize(88, 24)
         tabPost:SetPoint("TOPLEFT", 215, -9)
@@ -2431,10 +2435,36 @@ do
         tabCancel:SetText("CANCEL")
         tabCancel:SetScript("OnClick", function() ui.SetTab("cancel") end)
 
+        local tabMyAuctions = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+        tabMyAuctions:SetSize(108, 24)
+        tabMyAuctions:SetPoint("LEFT", tabCancel, "RIGHT", 6, 0)
+        tabMyAuctions:SetText("My Auctions")
+        tabMyAuctions:SetScript("OnClick", function() ui.SetTab("myauctions") end)
+
+        local autoOpenCheck = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate")
+        autoOpenCheck:SetSize(22, 22)
+        autoOpenCheck:SetPoint("RIGHT", closeBtn, "LEFT", -68, 0)
+        autoOpenCheck:SetChecked(util.EnsureDB().autoOpenOnAH and true or false)
+        autoOpenCheck:SetScript("OnClick", function(self)
+            util.EnsureDB().autoOpenOnAH = self:GetChecked() and true or false
+        end)
+        autoOpenCheck:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+            GameTooltip:SetText("Auto-Open on AH", 1, 1, 1)
+            GameTooltip:AddLine("Automatically open DE Suite Auctioning when the Auction House opens (out of combat).", 0.85, 0.85, 0.85, true)
+            GameTooltip:Show()
+        end)
+        autoOpenCheck:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        local autoOpenLbl = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        autoOpenLbl:SetPoint("LEFT", autoOpenCheck, "RIGHT", 2, 0)
+        autoOpenLbl:SetText("Auto-Open")
+
         ui.tabPost = tabPost
         ui.tabTrickle = tabTrickle
         ui.tabCancel = tabCancel
-        ui.excludedWidgets = { closeBtn, tabPost, tabTrickle, tabCancel }
+        ui.tabMyAuctions = tabMyAuctions
+        ui.autoOpenCheck = autoOpenCheck
+        ui.excludedWidgets = { closeBtn, tabPost, tabTrickle, tabCancel, tabMyAuctions, autoOpenCheck }
 
         -- Scroll-to-Act invisible click target & override owner
         local scrollBtn = CreateFrame("Button", "SalvagerTrackerAuctionScrollBtn", f)
@@ -2459,6 +2489,9 @@ do
             state.hoverAccum = 0
             local db = util.EnsureDB()
             state.trickleScrollOn = db.trickleScroll ~= false
+            if ui.autoOpenCheck then
+                ui.autoOpenCheck:SetChecked(db.autoOpenOnAH and true or false)
+            end
             post.ResetAutoHold()
             if state.activeTab == "trickle" then
                 trickle.RebuildRows()
@@ -2520,7 +2553,7 @@ do
         ui.durBtns = durBtns
 
         local matchModeBtn = CreateFrame("Button", nil, postPanel, "UIPanelButtonTemplate")
-        matchModeBtn:SetSize(84, 24)
+        matchModeBtn:SetSize(106, 24)
         matchModeBtn:SetPoint("LEFT", prevAnchor, "RIGHT", 6, 0)
         matchModeBtn:SetScript("OnClick", function()
             local db = util.EnsureDB()
@@ -3462,34 +3495,10 @@ do
         ui.resetCancelsBtn = resetCancelsBtn
         table.insert(ui.excludedWidgets, resetCancelsBtn)
 
-        local subTabLog = CreateFrame("Button", nil, cancelPanel, "UIPanelButtonTemplate")
-        subTabLog:SetSize(88, 24)
-        subTabLog:SetPoint("TOPRIGHT", -96, -2)
-        subTabLog:SetText("Cancel Log")
-        subTabLog:SetScript("OnClick", function()
-            state.cancelSubTab = "log"
-            ui.ClearScrollOverride()
-            ui.RefreshAll()
-        end)
-
-        local subTabAll = CreateFrame("Button", nil, cancelPanel, "UIPanelButtonTemplate")
-        subTabAll:SetSize(90, 24)
-        subTabAll:SetPoint("TOPRIGHT", -2, -2)
-        subTabAll:SetText("All Auctions")
-        subTabAll:SetScript("OnClick", function()
-            state.cancelSubTab = "all"
-            ui.ClearScrollOverride()
-            ui.RefreshAll()
-        end)
-        ui.subTabLog = subTabLog
-        ui.subTabAll = subTabAll
-
         table.insert(ui.excludedWidgets, scanCancelsBtn)
         table.insert(ui.excludedWidgets, scopeBtn)
         table.insert(ui.excludedWidgets, filterBtn)
         table.insert(ui.excludedWidgets, cancelScrollBtn)
-        table.insert(ui.excludedWidgets, subTabLog)
-        table.insert(ui.excludedWidgets, subTabAll)
 
         -- Active-item preview banner (TSM-style)
         local banner = CreateBackdropFrame("Frame", nil, cancelPanel)
@@ -3867,8 +3876,7 @@ do
         end
 
         if state.pendingPost and state.pendingPost.needsConfirm then
-            local lockReady = (not ah.IsOpen()) or ah.IsCancelThrottleReady()
-            ui.postNextBtn:SetText(lockReady and "CONFIRM POST" or "Wait...")
+            ui.postNextBtn:SetText("CONFIRM POST")
             ui.postNextBtn:SetEnabled(ah.IsOpen())
             local pMsg = (state.postStatusMsg and GetTime() < (state.postStatusUntil or 0))
                 and ("|cff9ca3af" .. state.postStatusMsg .. "|r")
@@ -3880,8 +3888,7 @@ do
             ui.postHintFS:SetText("Posting " .. state.pendingPost.name .. " x" .. state.pendingPost.qty .. "...")
         else
             local nxt = post.PeekNextRow()
-            local lockReady = (not ah.IsOpen()) or ah.IsCancelThrottleReady()
-            ui.postNextBtn:SetText((nxt and not lockReady) and "Wait..." or "POST NEXT")
+            ui.postNextBtn:SetText("POST NEXT")
             ui.postNextBtn:SetEnabled(nxt ~= nil and ah.IsOpen())
             if state.postStatusMsg and GetTime() < (state.postStatusUntil or 0) then
                 ui.postHintFS:SetText("|cff9ca3af" .. state.postStatusMsg .. "|r")
@@ -4006,8 +4013,7 @@ do
         end
 
         if state.pendingPost and state.pendingPost.needsConfirm then
-            local lockReady = (not ah.IsOpen()) or ah.IsCancelThrottleReady()
-            ui.tPostNextBtn:SetText(lockReady and "CONFIRM POST" or "Wait...")
+            ui.tPostNextBtn:SetText("CONFIRM POST")
             ui.tPostNextBtn:SetEnabled(ah.IsOpen())
             ui.tSkipBtn:SetEnabled(false)
             local pMsg = (state.postStatusMsg and GetTime() < (state.postStatusUntil or 0))
@@ -4020,8 +4026,7 @@ do
             ui.tSkipBtn:SetEnabled(false)
             ui.tHintFS:SetText("Posting " .. state.pendingPost.name .. " x" .. state.pendingPost.qty .. "...")
         else
-            local lockReady = (not ah.IsOpen()) or ah.IsCancelThrottleReady()
-            ui.tPostNextBtn:SetText((nxt and not lockReady) and "Wait..." or "POST NEXT")
+            ui.tPostNextBtn:SetText("POST NEXT")
             ui.tPostNextBtn:SetEnabled(nxt ~= nil and ah.IsOpen())
             ui.tSkipBtn:SetEnabled(nxt ~= nil)
             if state.postStatusMsg and GetTime() < (state.postStatusUntil or 0) then
@@ -4067,15 +4072,11 @@ do
         ui.cancelScrollBtn:SetText(state.cancelScrollOn and "Scroll: ON" or "Scroll: OFF")
 
         if state.cancelSubTab == "all" then
-            ui.subTabAll:LockHighlight()
-            ui.subTabLog:UnlockHighlight()
             ui.logView:Hide()
             ui.allView:Show()
             ui.skipBtn:Hide()
             ui.cancelBtn:SetText("Cancel Selected")
         else
-            ui.subTabLog:LockHighlight()
-            ui.subTabAll:UnlockHighlight()
             ui.allView:Hide()
             ui.logView:Show()
             ui.skipBtn:Show()
@@ -4085,7 +4086,43 @@ do
         -- Active-item preview banner
         local cur = cancel.CurrentRow()
         local b = ui.cancelBanner
-        if cur then
+        if state.cancelSubTab == "all" then
+            local sel = nil
+            if state.allSelectedID then
+                for _, r in ipairs(state.ownedActive or {}) do
+                    if r.auctionID == state.allSelectedID then
+                        sel = r
+                        break
+                    end
+                end
+            end
+            if sel then
+                local meta = sel.itemID and util.GetMatMeta(sel.itemID) or { name = sel.link or "Item", color = "|cffffffff" }
+                local snap = sel.itemID and state.market[sel.itemID] or nil
+                local low = snap and snap.low or nil
+                local lowStr = low and ("  |  Cheapest: " .. util.FormatMoneyPlain(low)) or ""
+                b.icon:SetTexture(sel.itemID and util.SafeItemIcon(sel.itemID) or "Interface\\Icons\\INV_Misc_Coin_01")
+                b.name:SetText(sel.link or (meta.color .. meta.name .. "|r"))
+                b.details:SetText(string.format("Buyout: %s  |  Qty: %d  |  Time: %s%s",
+                    util.FormatMoneyPlain(sel.unit), sel.quantity or 1, util.FormatTimeLeft(sel.timeLeftSeconds, sel.timeLeft), lowStr))
+            else
+                b.icon:SetTexture("Interface\\Icons\\INV_Misc_Coin_01")
+                b.name:SetText("|cffcbd5e1My Auctions|r")
+                if not ah.IsOpen() then
+                    b.details:SetText("|cff9ca3afOpen the Auction House to view owned auctions.|r")
+                elseif state.cancelScanActive and state.cancelScanPhase == "owned" then
+                    b.details:SetText("|cff38bdf8Scanning owned auctions...|r")
+                elseif #(state.ownedActive or {}) > 0 then
+                    b.details:SetText(string.format("Select an active auction below (%d active, %d sold).",
+                        #(state.ownedActive or {}), #(state.ownedSold or {})))
+                elseif state.ownedLoaded then
+                    b.details:SetText(string.format("|cff9ca3afNo active auctions (%d sold pending mail).|r",
+                        #(state.ownedSold or {})))
+                else
+                    b.details:SetText("|cff9ca3afLoading owned auctions...|r")
+                end
+            end
+        elseif cur then
             b.icon:SetTexture(util.SafeItemIcon(cur.itemID))
             b.name:SetText(cur.link or (cur.color .. cur.name .. "|r"))
             local lowStr = cur.compLow and ("  |  Cheapest: " .. util.FormatMoneyPlain(cur.compLow)) or ""
@@ -4158,11 +4195,8 @@ do
                 end
             end
         else
-            -- All Auctions sub-view
-            local totalSoldNet = 0
-            for _, s in ipairs(state.ownedSold) do
-                totalSoldNet = totalSoldNet + (s.net or 0)
-            end
+            -- My Auctions view (reuses POST's owned value summary after 5% AH cut)
+            local owned = ah.GetOwnedValueSummary()
 
             local combined = {}
             for _, r in ipairs(state.ownedActive) do
@@ -4188,8 +4222,12 @@ do
             if #combined > ALL_VISIBLE then
                 scrollHint = string.format("  ·  showing %d-%d of %d", offset + 1, math.min(#combined, offset + ALL_VISIBLE), #combined)
             end
-            ui.soldSummaryFS:SetText(string.format("TOTAL SOLD (pending mail, after 5%% cut): |cff4ade80%s|r (%d sold, %d active)%s",
-                util.FormatMoneyPlain(totalSoldNet), #state.ownedSold, #state.ownedActive, scrollHint))
+            ui.soldSummaryFS:SetText(string.format(
+                "TOTAL SOLD: |cff4ade80%s|r (%d sold)  ·  ACTIVE: |cff38bdf8~%s|r (%d active)  |cff9ca3af(after 5%% cut)|r%s",
+                util.FormatMoneyPlain(owned.soldNet), owned.soldCount,
+                util.FormatMoneyPlain(owned.activeNet), owned.activeCount,
+                scrollHint
+            ))
 
             for i = 1, ALL_VISIBLE do
                 local rf = ui.allRowFrames[i]
@@ -4273,14 +4311,22 @@ do
     function ui.RefreshAll()
         local f = state.frame
         if not f or not f:IsShown() then return end
+        if ui.autoOpenCheck then
+            ui.autoOpenCheck:SetChecked(util.EnsureDB().autoOpenOnAH and true or false)
+        end
         ui.tabPost:UnlockHighlight()
         ui.tabTrickle:UnlockHighlight()
         ui.tabCancel:UnlockHighlight()
+        ui.tabMyAuctions:UnlockHighlight()
         ui.postPanel:Hide()
         ui.tricklePanel:Hide()
         ui.cancelPanel:Hide()
         if state.activeTab == "cancel" then
-            ui.tabCancel:LockHighlight()
+            if state.cancelSubTab == "all" then
+                ui.tabMyAuctions:LockHighlight()
+            else
+                ui.tabCancel:LockHighlight()
+            end
             ui.cancelPanel:Show()
             ui.RefreshCancel()
         elseif state.activeTab == "trickle" then
@@ -4297,9 +4343,17 @@ do
 
     function ui.ToggleWindow(tab)
         local f = ui.BuildFrame()
-        if tab == "post" or tab == "trickle" or tab == "cancel" then
+        if tab == "post" or tab == "trickle" or tab == "cancel" or tab == "myauctions" then
             if not f:IsShown() then
-                state.activeTab = tab
+                if tab == "myauctions" then
+                    state.activeTab = "cancel"
+                    state.cancelSubTab = "all"
+                elseif tab == "cancel" then
+                    state.activeTab = "cancel"
+                    state.cancelSubTab = "log"
+                else
+                    state.activeTab = tab
+                end
                 if tab ~= "trickle" then
                     trickle.StopAutoTimer()
                     ah.PurgeSource("trickle")
@@ -4316,6 +4370,7 @@ do
             f:Show()
         end
     end
+    ns.ToggleAuctionFrame = ui.ToggleWindow
 
     function ui.EnsureAHButton()
         if not AuctionHouseFrame then return end
@@ -4359,6 +4414,7 @@ do
     ev:RegisterEvent("COMMODITY_SEARCH_RESULTS_UPDATED")
     ev:RegisterEvent("OWNED_AUCTIONS_UPDATED")
     ev:RegisterEvent("AUCTION_HOUSE_AUCTION_CREATED")
+    ev:RegisterEvent("AUCTION_HOUSE_POST_ERROR")
     ev:RegisterEvent("AUCTION_CANCELED")
     ev:RegisterEvent("AUCTION_HOUSE_SHOW_ERROR")
     ev:RegisterEvent("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
@@ -4396,7 +4452,10 @@ do
             post.ResetAutoHold()
             wipe(state.depositCache)
             ui.EnsureAHButton()
-            if state.frame and state.frame:IsShown() then
+            local wasShown = state.frame and state.frame:IsShown()
+            if util.EnsureDB().autoOpenOnAH and not util.InCombat() and not wasShown then
+                ui.BuildFrame():Show()
+            elseif wasShown then
                 post.RebuildRows()
                 trickle.RebuildRows()
                 if state.activeTab == "trickle" then
@@ -4411,8 +4470,13 @@ do
             ah.ClearSearchQueue()
             trickle.StopAutoTimer()
             ui.ClearScrollOverride()
+            if state.postOwnedTimer then
+                state.postOwnedTimer:Cancel()
+                state.postOwnedTimer = nil
+            end
             state.pendingPost = nil
             state.postBusyUntil = 0
+            state.postReadPauseUntil = 0
             state.postQtyOverride = {}
             post.ResetAutoHold()
             state.justPosted = {}
@@ -4601,6 +4665,7 @@ do
             local p = state.pendingPost
             state.pendingPost = nil
             state.postBusyUntil = 0
+            state.postReadPauseUntil = 0
             state.postStatusMsg = nil
             state.postStatusUntil = 0
             if p and p.itemID then
@@ -4617,8 +4682,6 @@ do
                 if state.activeTab == "trickle" then
                     state.trickleNextAt = now + (util.EnsureDB().trickleInterval or 15)
                 end
-                -- Short post-create grace before verify refresh so lock can open cleanly
-                state.postReadPauseUntil = math.min(state.postReadPauseUntil or 0, now + 0.3)
                 if state.postSelected == p.itemID then state.postSelected = nil end
                 if p.fromTab == "post" then
                     state.postQtyOverride[p.itemID] = nil
@@ -4627,13 +4690,37 @@ do
                     -- Serialize commodity refresh + owned query through the single throttle lock
                     ah.QueueSearch(p.itemID, "verify", true, true, "trickle")
                     ah.QueueOwned("verify", true, "trickle")
-                elseif p.fromTab == "post" and ah.IsOpen() then
-                    ah.QueueOwned("post_refresh", false, "post")
+                elseif p.fromTab == "post" and ah.IsOpen() and C_Timer and C_Timer.NewTimer then
+                    -- Debounce owned refresh after POST bursts so rapid clicks aren't stalled by the AH lock
+                    if state.postOwnedTimer then state.postOwnedTimer:Cancel() end
+                    state.postOwnedTimer = C_Timer.NewTimer(1.5, function()
+                        state.postOwnedTimer = nil
+                        if ah.IsOpen() and not state.pendingPost and not state.cancelScanActive then
+                            ah.QueueOwned("post_refresh", false, "post")
+                        end
+                    end)
                 end
             end
-            post.RebuildRows()
-            trickle.RebuildRows()
+            if state.activeTab == "trickle" then
+                trickle.RebuildRows()
+            elseif state.activeTab == "post" then
+                post.RebuildRows()
+            end
             ui.RefreshAll()
+        elseif event == "AUCTION_HOUSE_POST_ERROR" then
+            if state.pendingPost then
+                state.pendingPost = nil
+                state.postBusyUntil = 0
+                state.postReadPauseUntil = 0
+                state.postStatusMsg = nil
+                state.postStatusUntil = 0
+                if state.activeTab == "trickle" then
+                    trickle.RebuildRows()
+                elseif state.activeTab == "post" then
+                    post.RebuildRows()
+                end
+                ui.RefreshAll()
+            end
         elseif event == "AUCTION_CANCELED" then
             local canceledID = (type(arg1) == "number" and arg1 > 0) and arg1 or nil
             local matched = false

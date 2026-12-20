@@ -2,7 +2,7 @@
 ## Title: Disenchanting Suite (Salvager Tracker)
 ## Notes: Arcane Salvager Market Prices & AH Mail Batch Profit Tracker
 ## Author: Hald Rock
-## Version: 5.0.1
+## Version: 5.0.2
 ## SavedVariables: SalvagerTrackerDB
 ## OptionalDeps: Auctionator, TradeSkillMaster
 
