@@ -2,6 +2,20 @@
 
 All notable changes to **Disenchanting Suite** (formerly **Arcane Salvager Tracker**) will be documented in this file.
 
+## v5.0.3 (2026-12-21)
+
+- **Once-per-AH-Visit `POST` Auto-Scan & Scan-Lock Guard (`Auctioning.lua`):** Runs a single automatic `POST` market scan once per Auction House visit when idle, while disabling `POST` action buttons during active scans so clicks cannot overlap a running scan.
+- **Mode Button Sizing (`Auctioning.lua`):** Sized the `Mode: MATCH` button so its label fits cleanly inside its border without clipping.
+- **Integer-Copper Undercut & Direct Owned-Listing Comparisons (`Auctioning.lua`):** Standardized undercut checks to strict integer-copper comparisons (`>=1c`) and read active listings directly from indexed owned-auction data for accurate `Your Low` and undercut status reporting.
+- **`SELL SPIKE` 60s Alert Cooldown (`SalvagerTracker.lua`):** Added a 60-second cooldown on `SELL SPIKE` chat/sound alerts to prevent repeated alerts across rapid refreshes.
+- **Two-Way Bank Transfer Rescans & `BANKFRAME_CLOSED` Snapshot (`SalvagerTracker.lua`):** Added delayed rescans after bank deposits/withdrawals and snapshotted bank contents on `BANKFRAME_CLOSED` (`bankMoveUI.SnapshotBeforeClose()`) so cached bank counts and sell reminders stay accurate after closing the bank.
+- **Faster Cancel Queue, Indexed Lookups & Scoped Rebuilds (`Auctioning.lua`):**
+  - Replaced per-cancel owned-auction re-queries with immediate local removal (`ah.RemoveOwnedLocal`) and a single debounced settle refresh (`1.35s` after the last cancel in a burst), preserving the false-positive guard for commodity buys and immediate refresh on `ITEM_NOT_FOUND` errors.
+  - Persisted `state.ownedActiveByID` for O(1) `ah.StillListed()` lookups and switched `ah.GetOwnedStatusForItem()` to read `state.ownedByItem[itemID]` instead of scanning all owned listings.
+  - Added single-pass `ah.SnapshotBagCounts()` / `ah.GetBagCountFromSnapshot()` memoization across rebuild passes, gated `COMMODITY_SEARCH_RESULTS_UPDATED` / `OWNED_AUCTIONS_UPDATED` / `BAG_UPDATE_DELAYED` rebuilds to the active visible tab with `state.dirtyTabs`, and made `ui.RefreshStatusOnly()` update only `POST` summary/status text instead of triggering a full `ui.RefreshPost()`.
+  - Waited for `state.ownedFull` (`HasFullOwnedAuctionResults`) before starting cancel item refreshes, with a `1.0s` fallback timer so scans never hang.
+  - Neutralized descriptive comments in `Auctioning.lua`.
+
 ## v5.0.2 (2026-12-20)
 
 - **Main Window `Auctions` Button (`SalvagerTracker.lua`, `Auctioning.lua`):** Added an **Auctions** button beside **DE / Mail** on the top row of `SalvagerTrackerMainFrame`, calling `ns.ToggleAuctionFrame()` (with a fallback chat notice if the module is unavailable).

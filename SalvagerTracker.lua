@@ -9,7 +9,7 @@ local function GetAddonVersion()
     elseif GetAddOnMetadata then
         ver = GetAddOnMetadata(ADDON_NAME, "Version")
     end
-    return (type(ver) == "string" and ver ~= "") and ver or "5.0.2"
+    return (type(ver) == "string" and ver ~= "") and ver or "5.0.3"
 end
 
 local ADDON_VERSION = GetAddonVersion()
@@ -2740,6 +2740,24 @@ do
         RefreshBankMovePopup(false)
     end
 
+    local function ScheduleDelayedBankRescan()
+        bmState.bankRescanToken = (bmState.bankRescanToken or 0) + 1
+        local token = bmState.bankRescanToken
+        if not (C_Timer and C_Timer.After) then return end
+        for _, delay in ipairs({ 0.35, 1.0 }) do
+            C_Timer.After(delay, function()
+                if bmState.bankRescanToken ~= token or not BankStillOpen() then return end
+                UpdateBankCache()
+                if frame:IsShown() then
+                    UpdateSniperUI(false)
+                end
+                if bmFrame:IsShown() then
+                    RefreshBankMovePopup(false)
+                end
+            end)
+        end
+    end
+
     local function SchedulePostTransferRefresh(movedAny)
         bmState.pendingPostRefresh = true
         bmState.postRefreshToken = (bmState.postRefreshToken or 0) + 1
@@ -2750,6 +2768,7 @@ do
             return
         end
 
+        ScheduleDelayedBankRescan()
         local delay = bmState.sawTransferEvent and 0.05 or 0.25
         C_Timer.After(delay, function()
             if bmState.pendingPostRefresh and bmState.postRefreshToken == token then
@@ -2778,11 +2797,35 @@ do
         end
     end)
 
+    function bankMoveUI.SnapshotBeforeClose()
+        -- Preserve untouched cached bank counts if the client already dropped bank access on close.
+        EnsureDB()
+        local charKey = GetCharKey()
+        SalvagerTrackerDB.bankCache[charKey] = SalvagerTrackerDB.bankCache[charKey] or {}
+        local cache = SalvagerTrackerDB.bankCache[charKey]
+        local liveMap = {}
+        local anyLiveBank = false
+        for itemID, _ in pairs(MAT_NAMES) do
+            local _, liveBank = QueryLiveItemCounts(itemID)
+            liveMap[itemID] = liveBank
+            if liveBank > 0 then
+                anyLiveBank = true
+            end
+        end
+        for itemID, liveBank in pairs(liveMap) do
+            local prev = cache[itemID]
+            if anyLiveBank or liveBank > 0 or bmState.withdrawnIDs[itemID] or (prev == nil or prev == 0) then
+                cache[itemID] = liveBank
+            end
+        end
+    end
+
     function bankMoveUI.OnBankOpened()
         bmState.transferRunning = false
         bmState.pendingPostRefresh = false
         bmState.sawTransferEvent = false
         bmState.postRefreshToken = (bmState.postRefreshToken or 0) + 1
+        bmState.bankRescanToken = (bmState.bankRescanToken or 0) + 1
         bmState.dismissedThisVisit = false
         bmState.suppressedDeposit = false
         wipe(bmState.withdrawnIDs)
@@ -2795,6 +2838,7 @@ do
         bmState.pendingPostRefresh = false
         bmState.sawTransferEvent = false
         bmState.postRefreshToken = (bmState.postRefreshToken or 0) + 1
+        bmState.bankRescanToken = (bmState.bankRescanToken or 0) + 1
         bmState.dismissedThisVisit = false
         bmState.suppressedDeposit = false
         wipe(bmState.withdrawnIDs)
@@ -2814,6 +2858,7 @@ do
         bmState.pendingPostRefresh = false
         bmState.sawTransferEvent = false
         bmState.postRefreshToken = (bmState.postRefreshToken or 0) + 1
+        bmState.bankRescanToken = (bmState.bankRescanToken or 0) + 1
         SetTransferControlsEnabled(false)
 
         local movedCount = 0
@@ -2883,6 +2928,7 @@ do
         bmState.pendingPostRefresh = false
         bmState.sawTransferEvent = false
         bmState.postRefreshToken = (bmState.postRefreshToken or 0) + 1
+        bmState.bankRescanToken = (bmState.bankRescanToken or 0) + 1
         SetTransferControlsEnabled(false)
 
         local withdrewStacks = 0
@@ -3690,12 +3736,18 @@ UpdateSniperUI = function(allowSpikeAlert)
                 }
 
                 if allowSpikeAlert and totalOwned > 0 then
-                    if bankOwned > 0 and bagOwned > 0 then
-                        table.insert(ownedSpikes, string.format("%dx %s (+%d%%, %d in Bags / %d in Bank)", totalOwned, row.name, abovePct, bagOwned, bankOwned))
-                    elseif bankOwned > 0 then
-                        table.insert(ownedSpikes, string.format("%dx %s (+%d%%, %d in Bank)", totalOwned, row.name, abovePct, bankOwned))
-                    else
-                        table.insert(ownedSpikes, string.format("%dx %s (+%d%%)", totalOwned, row.name, abovePct))
+                    local now = GetTime()
+                    ns.lastSellSpikeAlert = ns.lastSellSpikeAlert or {}
+                    local lastAt = ns.lastSellSpikeAlert[row.id]
+                    if not lastAt or (now - lastAt) >= 60 then
+                        ns.lastSellSpikeAlert[row.id] = now
+                        if bankOwned > 0 and bagOwned > 0 then
+                            table.insert(ownedSpikes, string.format("%dx %s (+%d%%, %d in Bags / %d in Bank)", totalOwned, row.name, abovePct, bagOwned, bankOwned))
+                        elseif bankOwned > 0 then
+                            table.insert(ownedSpikes, string.format("%dx %s (+%d%%, %d in Bank)", totalOwned, row.name, abovePct, bankOwned))
+                        else
+                            table.insert(ownedSpikes, string.format("%dx %s (+%d%%)", totalOwned, row.name, abovePct))
+                        end
                     end
                 end
             else
@@ -4593,6 +4645,7 @@ do
             UpdateMatScanUI()
         elseif event == "AUCTION_HOUSE_CLOSED" then
             matScan.ahOpen = false
+            ns.lastSellSpikeAlert = {}
             if matScan.scanning then
                 FinishMatScan("closed")
             else
@@ -5030,9 +5083,15 @@ frame:SetScript("OnEvent", function(self, event, ...)
         end
 
     elseif event == "BANKFRAME_CLOSED" then
+        if bankMoveUI.SnapshotBeforeClose then
+            bankMoveUI.SnapshotBeforeClose()
+        end
         isBankOpen = false
         if bankMoveUI.OnBankClosed then
             bankMoveUI.OnBankClosed()
+        end
+        if frame:IsShown() then
+            UpdateSniperUI(false)
         end
 
     elseif event == "PLAYERBANKSLOTS_CHANGED" or event == "PLAYERREAGENTBANKSLOTS_CHANGED" then
