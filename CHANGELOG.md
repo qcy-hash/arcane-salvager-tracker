@@ -2,6 +2,15 @@
 
 All notable changes to **Disenchanting Suite** (formerly **Arcane Salvager Tracker**) will be documented in this file.
 
+## v5.0.4 (2026-12-24)
+
+- **AH Mail Opener Stall Hardening (`Disenchant.lua`):**
+  - Fixed an infinite `0.15s` `"Looting (N waiting)"` loop when opening bought AH mail outside an active Batch Session so bulk looting runs normally whenever no batch is active.
+  - Added a bounded per-mail timeout and retry-skip guard (`3` attempts, `3.5s` bulk / `4.5s` wind-down timeout) tracked by attachment signature and occurrence count so inbox index shifts and duplicate items never falsely skip healthy mail.
+  - Automatically skips COD (`CODAmount > 0`), expired (`daysLeft <= 0`), and `ERR_ITEM_MAX_COUNT` (unique/max carry) attachments, pauses cleanly on `ERR_INV_FULL` (resuming on the first freed slot), wraps `TakeInboxItem` calls in `pcall` with guaranteed watchdog timers, and surfaces skipped/retry counts in status text and completion notes.
+  - Hardened wind-down transitions and `Stop Mail` / `MAIL_CLOSED` / `PLAYER_LOGOUT` cleanup to reset in-flight and skipped mail state cleanly, and added a `"Wind-down paused (auras restricted)"` status note when auras are unreadable.
+- **Comment Cleanup (`Disenchant.lua`):** Cleaned up and neutralized descriptive comments for the disenchant yield table and built-in un-disenchantable item list.
+
 ## v5.0.3 (2026-12-21)
 
 - **Once-per-AH-Visit `POST` Auto-Scan & Scan-Lock Guard (`Auctioning.lua`):** Runs a single automatic `POST` market scan once per Auction House visit when idle, while disabling `POST` action buttons during active scans so clicks cannot overlap a running scan.

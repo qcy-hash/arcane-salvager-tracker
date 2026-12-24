@@ -37,7 +37,7 @@ local MAT_IDS = {
     LG_BRILLIANT  = 14344,
 }
 
--- Exact WoW: Forever uncommon armor & weapon yields (ilvl 26-65) matching _ref/DustFlip/Core/Data.lua
+-- Uncommon armor & weapon disenchant yields (ilvl 26-65) for WoW Forever
 local DE_BRACKETS = {
     { minIlvl = 26, maxIlvl = 30, dust = { MAT_IDS.SOUL_DUST,     1, 2 }, ess = { MAT_IDS.G_ASTRAL,  1, 2 }, wEss = { MAT_IDS.G_MAGIC, 1, 2 }, shd = MAT_IDS.LG_GLIMMERING, odds = { 75,   20, 5   }, wOdds = { 20,   75, 5   } },
     { minIlvl = 31, maxIlvl = 35, dust = { MAT_IDS.SOUL_DUST,     2, 5 }, ess = { MAT_IDS.L_MYSTIC,  1, 2 },                              shd = MAT_IDS.SM_GLOWING,    odds = { 75,   20, 5   }, wOdds = { 20,   75, 5   } },
@@ -93,6 +93,9 @@ local mailState = {
     lastLootAt = 0,
     sawInboxUpdate = false,
     lootedCount = 0,
+    skippedCount = 0,
+    skippedSigs = {},
+    inFlight = nil,
     timer = nil,
     statusNote = nil,
     pendingAutoOpen = false,
@@ -126,7 +129,7 @@ local function EnsureDEDB()
     SalvagerTrackerDB.deKeepFreeSlots = math.max(0, math.min(20, math.floor(SalvagerTrackerDB.deKeepFreeSlots + 0.5)))
 end
 
--- Built-in un-disenchantable armor/weapon itemIDs (ported from _ref/DustFlip/Core/NoDisenchant.lua, includes 249234 Dreambough Wand)
+-- Built-in un-disenchantable armor/weapon itemIDs (includes 249234 Dreambough Wand)
 local BUILTIN_NO_DE = {}
 do
     local function addIDs(ids)
@@ -862,96 +865,410 @@ local function CountFreeNormalSlots()
     return free
 end
 
-local function CountWaitingBoughtMail()
-    if not mailState.open or not GetInboxNumItems then return 0 end
-    local numItems = GetInboxNumItems() or 0
-    local count = 0
-    local maxAttach = ATTACHMENTS_MAX_RECEIVE or 16
-    for i = 1, numItems do
-        local invoiceType = GetInboxInvoiceInfo and GetInboxInvoiceInfo(i)
-        if invoiceType == "buyer" and GetInboxItemLink then
-            for a = 1, maxAttach do
-                if GetInboxItemLink(i, a) then
-                    count = count + 1
-                    break
-                end
+local CancelMailTimer
+local SyncMailWatch
+local StopBulkMail
+local ScheduleNextMailStep
+local StepWindDownLoot
+local StepBulkMailLoot
+local CountWaitingBoughtMail
+local FindNextBoughtMail
+local TakeOneBoughtMailItem
+local IsMailStoppedForWindDown
+local CheckMailBuffState
+
+do
+    local MAIL_MAX_ATTEMPTS = 3
+    local MAIL_BULK_PACE_SEC = 0.38
+    local MAIL_BULK_RETRY_SEC = 0.65
+    local MAIL_BULK_TIMEOUT_SEC = 3.5
+    local MAIL_WINDDOWN_RETRY_SEC = 1.5
+    local MAIL_WINDDOWN_TIMEOUT_SEC = 4.5
+
+    local function ResetInFlightState()
+        mailState.waitingUpdate = false
+        mailState.inFlightUntil = 0
+        mailState.sawInboxUpdate = false
+        mailState.lastLootAt = 0
+        mailState.inFlight = nil
+    end
+
+    local function ResetSkippedMail()
+        mailState.skippedSigs = {}
+        mailState.skippedCount = 0
+    end
+
+    local function IsMailHeaderLootable(mailIdx)
+        if not GetInboxHeaderInfo then return true, "", "", 0, nil end
+        local ok, _, _, sender, subject, _, codAmount, daysLeft = pcall(GetInboxHeaderInfo, mailIdx)
+        if not ok then
+            return true, "", "", 0, nil
+        end
+        if type(codAmount) == "number" and codAmount > 0 then
+            return false, sender or "", subject or "", codAmount, "COD"
+        end
+        if type(daysLeft) == "number" and daysLeft <= 0 then
+            return false, sender or "", subject or "", codAmount or 0, "expired"
+        end
+        return true, sender or "", subject or "", codAmount or 0, nil
+    end
+
+    local function BuildMailAttachmentSig(mailIdx, attachIdx, link, invoiceItemName, invoiceBid, sender, subject)
+        local itemKey = link and (link:match("item:([^|]+)") or link) or ""
+        local attachCount = 1
+        if GetInboxItem then
+            local ok, _, _, _, cnt = pcall(GetInboxItem, mailIdx, attachIdx)
+            if ok and type(cnt) == "number" and cnt > 0 then
+                attachCount = cnt
             end
         end
+        return string.format("%s|%s|%s|%s|%s|%d",
+            tostring(sender or ""),
+            tostring(subject or ""),
+            tostring(invoiceItemName or ""),
+            tostring(invoiceBid or 0),
+            tostring(itemKey),
+            attachCount
+        )
     end
-    return count
-end
 
-local function FindNextBoughtMail(preferGear)
-    if not mailState.open or not GetInboxNumItems or not GetInboxInvoiceInfo or not GetInboxItemLink then
-        return nil
-    end
-    local numItems = GetInboxNumItems() or 0
-    local maxAttach = ATTACHMENTS_MAX_RECEIVE or 16
-    local fallbackMail, fallbackAttach, fallbackLink = nil, nil, nil
-    local instantFn = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
-
-    for i = 1, numItems do
-        local invoiceType = GetInboxInvoiceInfo(i)
-        if invoiceType == "buyer" then
-            for a = 1, maxAttach do
-                local link = GetInboxItemLink(i, a)
-                if link then
-                    if not preferGear then
-                        return i, a, link
-                    end
-                    if not fallbackMail then
-                        fallbackMail, fallbackAttach, fallbackLink = i, a, link
-                    end
-                    local idStr = link:match("item:(%d+)")
-                    local itemID = idStr and tonumber(idStr) or nil
-                    if itemID and instantFn then
-                        local _, _, _, equipLoc, _, classID, subclassID = instantFn(itemID)
-                        if (classID == CLASS_ARMOR and subclassID ~= COSMETIC_SUBCLASS and not (equipLoc and NO_DE_EQUIPLOC[equipLoc]))
-                            or (classID == CLASS_WEAPON and subclassID ~= FISHING_POLE_SUBCLASS) then
-                            return i, a, link
+    local function ScanSigInInbox(targetSig)
+        if not targetSig or not mailState.open or not GetInboxNumItems or not GetInboxInvoiceInfo or not GetInboxItemLink then
+            return 0, nil, nil, nil
+        end
+        local numItems = GetInboxNumItems() or 0
+        local maxAttach = ATTACHMENTS_MAX_RECEIVE or 16
+        local skipLeft = (mailState.skippedSigs and mailState.skippedSigs[targetSig]) or 0
+        local total = 0
+        local firstMail, firstAttach, firstLink = nil, nil, nil
+        for i = 1, numItems do
+            local invoiceType, invoiceItemName, _, invoiceBid = GetInboxInvoiceInfo(i)
+            if invoiceType == "buyer" then
+                local lootable, sender, subject = IsMailHeaderLootable(i)
+                if lootable then
+                    for a = 1, maxAttach do
+                        local link = GetInboxItemLink(i, a)
+                        if link then
+                            local sig = BuildMailAttachmentSig(i, a, link, invoiceItemName, invoiceBid, sender, subject)
+                            if sig == targetSig then
+                                total = total + 1
+                                if skipLeft > 0 then
+                                    skipLeft = skipLeft - 1
+                                elseif not firstMail then
+                                    firstMail, firstAttach, firstLink = i, a, link
+                                end
+                            end
                         end
                     end
                 end
             end
         end
+        return total, firstMail, firstAttach, firstLink
     end
-    return fallbackMail, fallbackAttach, fallbackLink
+
+    local function SkipInFlightMail(reason)
+        local inf = mailState.inFlight
+        if not inf then return end
+        mailState.skippedSigs = mailState.skippedSigs or {}
+        mailState.skippedSigs[inf.sig] = (mailState.skippedSigs[inf.sig] or 0) + 1
+        mailState.skippedCount = (mailState.skippedCount or 0) + 1
+        local label = inf.link or inf.itemName or "AH mail"
+        print(string.format("|cffffaa00[Disenchanting Suite]|r Skipped stuck mail (%s): %s.", reason or "timeout", label))
+        ResetInFlightState()
+    end
+
+    local function ArmMailWatchdog(delaySec, isWindDown)
+        CancelMailTimer()
+        if not (C_Timer and C_Timer.NewTimer) then return end
+        mailState.timer = C_Timer.NewTimer(math.max(0.05, delaySec or 0.35), function()
+            mailState.timer = nil
+            if not mailState.running then return end
+            if isWindDown or mailState.windDown then
+                StepWindDownLoot()
+            else
+                StepBulkMailLoot()
+            end
+        end)
+    end
+
+    local function ReconcileInFlightMail(isWindDown)
+        local inf = mailState.inFlight
+        if not inf then return "ready" end
+
+        local now = GetTime()
+        local currCount, mailIdx, attachIdx, link = ScanSigInInbox(inf.sig)
+        if currCount < (inf.sigCountBefore or 1) then
+            mailState.lootedCount = (mailState.lootedCount or 0) + 1
+            ResetInFlightState()
+            return "ready"
+        end
+        if not mailIdx then
+            -- Unskipped copy is no longer present (e.g., expired or turned COD/unlootable)
+            ResetInFlightState()
+            return "ready"
+        end
+
+        local timeoutSec = isWindDown and MAIL_WINDDOWN_TIMEOUT_SEC or MAIL_BULK_TIMEOUT_SEC
+        local elapsed = now - (inf.startedAt or now)
+        if (inf.nextRetryAt or 0) > now and elapsed < timeoutSec then
+            local waitLeft = math.min(inf.nextRetryAt - now, timeoutSec - elapsed)
+            if not mailState.timer then
+                ArmMailWatchdog(math.max(0.05, waitLeft), isWindDown)
+            end
+            return "waiting"
+        end
+
+        local maxAttempts = inf.maxAttempts or MAIL_MAX_ATTEMPTS
+        if (inf.attempts or 0) >= maxAttempts or elapsed >= timeoutSec then
+            local reason
+            if inf.lastErr then
+                reason = "take error"
+            elseif elapsed >= timeoutSec then
+                reason = string.format("timed out after %.1fs", elapsed)
+            else
+                reason = string.format("unlootable after %d attempts", inf.attempts or 0)
+            end
+            SkipInFlightMail(reason)
+            return "ready"
+        end
+
+        return "retry", mailIdx, attachIdx, link
+    end
+
+    local function IssueMailLoot(mailIdx, attachIdx, link, meta, isWindDown, isRetry)
+        local now = GetTime()
+        local retrySec = isWindDown and MAIL_WINDDOWN_RETRY_SEC or MAIL_BULK_RETRY_SEC
+        local timeoutSec = isWindDown and MAIL_WINDDOWN_TIMEOUT_SEC or MAIL_BULK_TIMEOUT_SEC
+        local inf = mailState.inFlight
+
+        if isRetry and inf then
+            inf.mailIdx = mailIdx
+            inf.attachIdx = attachIdx
+            inf.link = link or inf.link
+            inf.attempts = (inf.attempts or 0) + 1
+            inf.lastAttemptAt = now
+            inf.nextRetryAt = now + retrySec
+            inf.lastErr = nil
+        else
+            local sig = meta and meta.sig
+            local sigCount = sig and select(1, ScanSigInInbox(sig)) or 1
+            if sigCount < 1 then sigCount = 1 end
+            inf = {
+                sig = sig or string.format("fallback|%d|%d|%s", mailIdx, attachIdx, tostring(link or "")),
+                link = link,
+                itemName = meta and meta.itemName or nil,
+                mailIdx = mailIdx,
+                attachIdx = attachIdx,
+                sigCountBefore = sigCount,
+                startedAt = now,
+                lastAttemptAt = now,
+                nextRetryAt = now + retrySec,
+                attempts = 1,
+                maxAttempts = MAIL_MAX_ATTEMPTS,
+                lastErr = nil,
+            }
+            mailState.inFlight = inf
+        end
+
+        mailState.waitingUpdate = not isWindDown
+        mailState.inFlightUntil = isWindDown and (now + retrySec) or 0
+        mailState.lastLootAt = now
+        mailState.sawInboxUpdate = false
+        if not isWindDown then
+            mailState.statusNote = nil
+        end
+
+        local ok, err = pcall(TakeInboxItem, mailIdx, attachIdx)
+        if not ok then
+            inf.lastErr = tostring(err or "error")
+        end
+
+        if RefreshMailUI then
+            pcall(RefreshMailUI)
+        end
+
+        local elapsed = now - (inf.startedAt or now)
+        local remainingTimeout = math.max(0.05, timeoutSec - elapsed)
+        ArmMailWatchdog(math.min(retrySec, remainingTimeout), isWindDown)
+    end
+
+    mailState.ResetInFlight = ResetInFlightState
+    mailState.ResetSkipped = ResetSkippedMail
+    mailState.SkipInFlight = SkipInFlightMail
+
+    function mailState.HandleInboxUpdate()
+        if not mailState.open then return end
+        if mailState.running and not CheckMailBuffState() and not IsMailStoppedForWindDown() then
+            if mailState.windDown then
+                mailState.sawInboxUpdate = true
+            elseif mailState.inFlight then
+                local currCount = ScanSigInInbox(mailState.inFlight.sig)
+                if currCount < (mailState.inFlight.sigCountBefore or 1) then
+                    mailState.lootedCount = (mailState.lootedCount or 0) + 1
+                    ResetInFlightState()
+                    ScheduleNextMailStep(MAIL_BULK_PACE_SEC)
+                end
+            elseif mailState.waitingUpdate then
+                mailState.waitingUpdate = false
+                ScheduleNextMailStep(MAIL_BULK_PACE_SEC)
+            end
+        end
+        RefreshMailUI()
+    end
+
+    function mailState.HandleMailError(msg)
+        if not mailState.running or not mailState.inFlight then return false end
+        if type(msg) ~= "string" or IsSecret(msg) then return false end
+        if (GetTime() - (mailState.inFlight.lastAttemptAt or 0)) > 2.5 then return false end
+        if ERR_ITEM_MAX_COUNT and msg == ERR_ITEM_MAX_COUNT then
+            SkipInFlightMail("max carry count / unique")
+            if mailState.windDown then
+                ArmMailWatchdog(0.15, true)
+            else
+                ScheduleNextMailStep(0.15)
+            end
+            if RefreshMailUI then RefreshMailUI() end
+            return true
+        end
+        return false
+    end
+
+    CountWaitingBoughtMail = function()
+        if not mailState.open or not GetInboxNumItems then return 0 end
+        local numItems = GetInboxNumItems() or 0
+        local count = 0
+        local maxAttach = ATTACHMENTS_MAX_RECEIVE or 16
+        local skipped = mailState.skippedSigs
+        local useSkip = mailState.running and skipped and next(skipped) ~= nil
+        local skipLeft = useSkip and {} or nil
+        for i = 1, numItems do
+            local invoiceType, invoiceItemName, _, invoiceBid = GetInboxInvoiceInfo and GetInboxInvoiceInfo(i)
+            if invoiceType == "buyer" and GetInboxItemLink then
+                local lootable, sender, subject = IsMailHeaderLootable(i)
+                if lootable then
+                    local hasUnskipped = false
+                    for a = 1, maxAttach do
+                        local link = GetInboxItemLink(i, a)
+                        if link then
+                            if useSkip then
+                                local sig = BuildMailAttachmentSig(i, a, link, invoiceItemName, invoiceBid, sender, subject)
+                                local rem = skipLeft[sig]
+                                if rem == nil then rem = skipped[sig] or 0 end
+                                if rem > 0 then
+                                    skipLeft[sig] = rem - 1
+                                else
+                                    hasUnskipped = true
+                                end
+                            else
+                                hasUnskipped = true
+                                break
+                            end
+                        end
+                    end
+                    if hasUnskipped then
+                        count = count + 1
+                    end
+                end
+            end
+        end
+        return count
+    end
+
+    FindNextBoughtMail = function(preferGear, respectSkipped)
+        if not mailState.open or not GetInboxNumItems or not GetInboxInvoiceInfo or not GetInboxItemLink then
+            return nil
+        end
+        local numItems = GetInboxNumItems() or 0
+        local maxAttach = ATTACHMENTS_MAX_RECEIVE or 16
+        local fallbackMail, fallbackAttach, fallbackLink, fallbackMeta = nil, nil, nil, nil
+        local instantFn = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+        local skipped = respectSkipped and mailState.skippedSigs or nil
+        local useSkip = skipped and next(skipped) ~= nil
+        local skipLeft = useSkip and {} or nil
+
+        for i = 1, numItems do
+            local invoiceType, invoiceItemName, _, invoiceBid = GetInboxInvoiceInfo(i)
+            if invoiceType == "buyer" then
+                local lootable, sender, subject = IsMailHeaderLootable(i)
+                if lootable then
+                    for a = 1, maxAttach do
+                        local link = GetInboxItemLink(i, a)
+                        if link then
+                            local sig = BuildMailAttachmentSig(i, a, link, invoiceItemName, invoiceBid, sender, subject)
+                            local isSkipped = false
+                            if useSkip then
+                                local rem = skipLeft[sig]
+                                if rem == nil then rem = skipped[sig] or 0 end
+                                if rem > 0 then
+                                    skipLeft[sig] = rem - 1
+                                    isSkipped = true
+                                end
+                            end
+                            if not isSkipped then
+                                local meta = { sig = sig, itemName = invoiceItemName }
+                                if not preferGear then
+                                    return i, a, link, meta
+                                end
+                                if not fallbackMail then
+                                    fallbackMail, fallbackAttach, fallbackLink, fallbackMeta = i, a, link, meta
+                                end
+                                local idStr = link:match("item:(%d+)")
+                                local itemID = idStr and tonumber(idStr) or nil
+                                if itemID and instantFn then
+                                    local _, _, _, equipLoc, _, classID, subclassID = instantFn(itemID)
+                                    if (classID == CLASS_ARMOR and subclassID ~= COSMETIC_SUBCLASS and not (equipLoc and NO_DE_EQUIPLOC[equipLoc]))
+                                        or (classID == CLASS_WEAPON and subclassID ~= FISHING_POLE_SUBCLASS) then
+                                        return i, a, link, meta
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return fallbackMail, fallbackAttach, fallbackLink, fallbackMeta
+    end
+
+    CancelMailTimer = function()
+        if mailState.timer then
+            mailState.timer:Cancel()
+            mailState.timer = nil
+        end
+    end
+
+    StopBulkMail = function(reasonNote, triggerAlert)
+        CancelMailTimer()
+        mailState.running = false
+        mailState.windDown = false
+        mailState.pausedFull = false
+        ResetInFlightState()
+        if reasonNote then
+            mailState.statusNote = reasonNote
+        end
+        if deState.ClearBagFullAlert then
+            deState.ClearBagFullAlert(true)
+        end
+        if triggerAlert then
+            SafePlayAlert()
+        end
+        if SyncMailWatch then SyncMailWatch() end
+        if RefreshMailUI then RefreshMailUI() end
+    end
+
+    mailState.FinishIfNoMail = function()
+        if (mailState.skippedCount or 0) > 0 then
+            StopBulkMail(string.format("|cffffaa00Finished — %d skipped (unlootable/COD)|r", mailState.skippedCount), false)
+        else
+            StopBulkMail("|cff00ff00Finished — no bought mail left|r", false)
+        end
+    end
+
+    mailState.ReconcileInFlight = ReconcileInFlightMail
+    mailState.IssueMailLoot = IssueMailLoot
 end
 
-local function CancelMailTimer()
-    if mailState.timer then
-        mailState.timer:Cancel()
-        mailState.timer = nil
-    end
-end
-
-local SyncMailWatch
-
-local function StopBulkMail(reasonNote, triggerAlert)
-    CancelMailTimer()
-    mailState.running = false
-    mailState.windDown = false
-    mailState.waitingUpdate = false
-    mailState.pausedFull = false
-    mailState.inFlightUntil = 0
-    mailState.sawInboxUpdate = false
-    if reasonNote then
-        mailState.statusNote = reasonNote
-    end
-    if deState.ClearBagFullAlert then
-        deState.ClearBagFullAlert(true)
-    end
-    if triggerAlert then
-        SafePlayAlert()
-    end
-    if SyncMailWatch then SyncMailWatch() end
-    if RefreshMailUI then RefreshMailUI() end
-end
-
-local ScheduleNextMailStep
-local StepWindDownLoot
-
-local function IsMailStoppedForWindDown()
+IsMailStoppedForWindDown = function()
     if not deState.IsBatchSessionActive() then
         return false, nil
     end
@@ -1236,7 +1553,7 @@ local function ClearWindDownStatusNote()
     end
 end
 
-local function CheckMailBuffState()
+CheckMailBuffState = function()
     if not deState.IsBatchSessionActive() then
         local changed = mailState.windDown or mailState.windDownAlerted or mailState.windDownStopped or mailState.buffExpiredStopped
         if changed then
@@ -1358,11 +1675,15 @@ StepWindDownLoot = function()
 
     local hasBuff, aurasUnreadable = SafeHasSalvagerBuff()
     if not hasBuff or aurasUnreadable or rem == nil then
+        if aurasUnreadable then
+            mailState.statusNote = "|cffffaa00Wind-down paused (auras restricted)|r"
+        end
         if RefreshMailUI then RefreshMailUI() end
         return
     end
 
-    if (mailState.inFlightUntil or 0) > GetTime() then
+    local status, retryMailIdx, retryAttachIdx, retryLink = mailState.ReconcileInFlight(true)
+    if status == "waiting" then
         return
     end
 
@@ -1382,34 +1703,21 @@ StepWindDownLoot = function()
     end
     mailState.pausedFull = false
 
-    local mailIdx, attachIdx = FindNextBoughtMail(true)
-    if not mailIdx or not TakeInboxItem then
-        StopBulkMail("|cff00ff00Finished — no bought mail left|r", false)
+    if status == "retry" and retryMailIdx and TakeInboxItem then
+        mailState.IssueMailLoot(retryMailIdx, retryAttachIdx, retryLink, nil, true, true)
         return
     end
 
-    local now = GetTime()
-    mailState.inFlightUntil = now + 1.5
-    mailState.lastLootAt = now
-    mailState.sawInboxUpdate = false
-    TakeInboxItem(mailIdx, attachIdx)
-    mailState.lootedCount = (mailState.lootedCount or 0) + 1
-    if RefreshMailUI then RefreshMailUI() end
-
-    CancelMailTimer()
-    if C_Timer and C_Timer.NewTimer then
-        mailState.timer = C_Timer.NewTimer(1.55, function()
-            mailState.timer = nil
-            mailState.inFlightUntil = 0
-            if mailState.running and mailState.windDown then
-                StepWindDownLoot()
-            end
-            if RefreshMailUI then RefreshMailUI() end
-        end)
+    local mailIdx, attachIdx, link, meta = FindNextBoughtMail(true, true)
+    if not mailIdx or not TakeInboxItem then
+        mailState.FinishIfNoMail()
+        return
     end
+
+    mailState.IssueMailLoot(mailIdx, attachIdx, link, meta, true, false)
 end
 
-local function StepBulkMailLoot()
+StepBulkMailLoot = function()
     mailState.timer = nil
     if not mailState.running then return end
     if not mailState.open or not (MailFrame and MailFrame:IsShown()) then
@@ -1418,16 +1726,20 @@ local function StepBulkMailLoot()
     end
     if not deState.IsBatchSessionActive() then
         mailState.windDown = false
-        ScheduleNextMailStep(0.15)
-        return
+    else
+        if CheckMailBuffState() then return end
+        if IsMailStoppedForWindDown() then
+            StopBulkMail(nil, false)
+            return
+        end
+        if mailState.windDown then
+            StepWindDownLoot()
+            return
+        end
     end
-    if CheckMailBuffState() then return end
-    if IsMailStoppedForWindDown() then
-        StopBulkMail(nil, false)
-        return
-    end
-    if mailState.windDown then
-        StepWindDownLoot()
+
+    local status, retryMailIdx, retryAttachIdx, retryLink = mailState.ReconcileInFlight(false)
+    if status == "waiting" then
         return
     end
 
@@ -1443,24 +1755,18 @@ local function StepBulkMailLoot()
     end
     mailState.pausedFull = false
 
-    local mailIdx, attachIdx = FindNextBoughtMail(false)
-    if not mailIdx or not TakeInboxItem then
-        StopBulkMail("|cff00ff00Finished — no bought mail left|r", false)
+    if status == "retry" and retryMailIdx and TakeInboxItem then
+        mailState.IssueMailLoot(retryMailIdx, retryAttachIdx, retryLink, nil, false, true)
         return
     end
 
-    mailState.waitingUpdate = true
-    mailState.statusNote = nil
-    TakeInboxItem(mailIdx, attachIdx)
-    mailState.lootedCount = (mailState.lootedCount or 0) + 1
-    if RefreshMailUI then RefreshMailUI() end
-
-    if C_Timer and C_Timer.NewTimer then
-        mailState.timer = C_Timer.NewTimer(0.45, function()
-            mailState.waitingUpdate = false
-            StepBulkMailLoot()
-        end)
+    local mailIdx, attachIdx, link, meta = FindNextBoughtMail(false, true)
+    if not mailIdx or not TakeInboxItem then
+        mailState.FinishIfNoMail()
+        return
     end
+
+    mailState.IssueMailLoot(mailIdx, attachIdx, link, meta, false, false)
 end
 
 ScheduleNextMailStep = function(delaySec)
@@ -1477,7 +1783,7 @@ ScheduleNextMailStep = function(delaySec)
     end
 end
 
-local function TakeOneBoughtMailItem()
+TakeOneBoughtMailItem = function()
     if not mailState.open or not (MailFrame and MailFrame:IsShown()) then
         print("|cffffaa00[Disenchanting Suite]|r Open the Mailbox first.")
         return
@@ -1500,14 +1806,18 @@ local function TakeOneBoughtMailItem()
         if RefreshMailUI then RefreshMailUI() end
         return
     end
-    local mailIdx, attachIdx, link = FindNextBoughtMail(true)
+    local mailIdx, attachIdx, link = FindNextBoughtMail(true, false)
     if not mailIdx or not TakeInboxItem then
         mailState.statusNote = "|cffaaaaaaNo bought AH mail waiting|r"
         if RefreshMailUI then RefreshMailUI() end
         return
     end
-    mailState.statusNote = "|cff00ff00Looted 1 item:|r " .. (link or "AH item")
-    TakeInboxItem(mailIdx, attachIdx)
+    local ok = pcall(TakeInboxItem, mailIdx, attachIdx)
+    if ok then
+        mailState.statusNote = "|cff00ff00Looted 1 item:|r " .. (link or "AH item")
+    else
+        mailState.statusNote = "|cffff4444Failed to loot:|r " .. (link or "AH item")
+    end
     if RefreshMailUI then RefreshMailUI() end
 end
 
@@ -2060,6 +2370,7 @@ do
         if mailState.running then
             mailState.windDownAlerted = false
             mailState.buffExpiredStopped = false
+            mailState.ResetSkipped()
             StopBulkMail("|cffffaa00Mail stopped|r", false)
             return
         end
@@ -2076,11 +2387,10 @@ do
         mailState.windDownStopped = false
         mailState.buffExpiredStopped = false
         mailState.statusNote = nil
-        mailState.inFlightUntil = 0
-        mailState.sawInboxUpdate = false
+        mailState.ResetSkipped()
+        mailState.ResetInFlight()
         mailState.running = true
         mailState.pausedFull = false
-        mailState.waitingUpdate = false
         if deState.ClearBagFullAlert then deState.ClearBagFullAlert(false) end
         if SyncMailWatch then SyncMailWatch() end
         if CheckMailBuffState() then return end
@@ -2294,18 +2604,25 @@ RefreshMailUI = function()
     if ui.mailStatusText then
         local waiting = CountWaitingBoughtMail()
         local freeSlots = CountFreeNormalSlots()
+        local skipSuffix = (mailState.skippedCount or 0) > 0
+            and string.format(" · %d skipped", mailState.skippedCount) or ""
+        local inf = mailState.inFlight
+        local retrySuffix = (inf and (inf.attempts or 0) > 1)
+            and string.format(" · retry %d/%d", inf.attempts, inf.maxAttempts or 3) or ""
         if mailState.buffExpiredStopped then
             ui.mailStatusText:SetText("|cffff4444Buff expired — mail stopped|r")
         elseif mailState.running and mailState.windDown then
             if mailState.pausedFull then
-                ui.mailStatusText:SetText(string.format("|cffffaa002:30 wind-down paused (%d/%d free slots)|r", freeSlots, keepFree))
+                ui.mailStatusText:SetText(string.format("|cffffaa002:30 wind-down paused (%d/%d free slots%s)|r", freeSlots, keepFree, skipSuffix))
+            elseif mailState.statusNote and mailState.statusNote:find("restricted", 1, true) then
+                ui.mailStatusText:SetText(mailState.statusNote)
             else
-                ui.mailStatusText:SetText("|cffffaa002:30 wind-down — waiting for <= 1 in queue|r")
+                ui.mailStatusText:SetText(string.format("|cffffaa002:30 wind-down — waiting for <= 1 in queue%s%s|r", retrySuffix, skipSuffix))
             end
         elseif mailState.running and mailState.pausedFull then
-            ui.mailStatusText:SetText(string.format("|cffffaa00Paused (%d/%d free slots · %d waiting)|r", freeSlots, keepFree, waiting))
+            ui.mailStatusText:SetText(string.format("|cffffaa00Paused (%d/%d free slots · %d waiting%s)|r", freeSlots, keepFree, waiting, skipSuffix))
         elseif mailState.running then
-            ui.mailStatusText:SetText(string.format("|cff00ff00Looting (%d waiting · %d free slots)|r", waiting, freeSlots))
+            ui.mailStatusText:SetText(string.format("|cff00ff00Looting (%d waiting · %d free slots%s%s)|r", waiting, freeSlots, retrySuffix, skipSuffix))
         elseif mailState.statusNote then
             ui.mailStatusText:SetText(mailState.statusNote)
         else
@@ -2459,15 +2776,18 @@ deEventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             CheckMailBuffState()
             if event == "BAG_UPDATE_DELAYED" and mailState.running and mailState.windDown and not IsMailStoppedForWindDown() then
                 if mailState.sawInboxUpdate or (GetTime() - (mailState.lastLootAt or 0)) >= 0.4 then
-                    mailState.inFlightUntil = 0
                     CancelMailTimer()
                     StepWindDownLoot()
                 end
             elseif mailState.running and not mailState.windDown and mailState.pausedFull
-                and not IsMailStoppedForWindDown()
-                and CountFreeNormalSlots() > (SalvagerTrackerDB.deKeepFreeSlots or 3) then
-                mailState.pausedFull = false
-                ScheduleNextMailStep(0.15)
+                and not IsMailStoppedForWindDown() then
+                local bf = deState.bagFull
+                local freeNow = CountFreeNormalSlots()
+                local invFullOk = not (bf and bf.invFullActive) or freeNow > (bf.invFullFreeSlots or 0)
+                if invFullOk and freeNow > (SalvagerTrackerDB.deKeepFreeSlots or 3) then
+                    mailState.pausedFull = false
+                    ScheduleNextMailStep(0.15)
+                end
             end
             RefreshMailUI()
         end
@@ -2541,12 +2861,24 @@ deEventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             or (c and (GetTime() - (c.at or 0)) <= 4.0)
         if isDEOrMailActive and deState.IsInventoryFullError and deState.IsInventoryFullError(arg1, msg) then
             local bf = deState.bagFull
+            local freeNow = CountFreeNormalSlots()
             bf.invFullActive = true
-            bf.invFullFreeSlots = CountFreeNormalSlots()
+            bf.invFullFreeSlots = freeNow
             bf.invFullQueueCount = #deState.queue
+            if mailState.running then
+                CancelMailTimer()
+                mailState.ResetInFlight()
+                mailState.pausedFull = true
+                mailState.statusNote = string.format("|cffffaa00Paused (inventory full · %d free slots)|r", freeNow)
+            end
             if deState.EvaluateBagFullAlert then
                 deState.EvaluateBagFullAlert(true)
             end
+            if mailState.running and RefreshMailUI then
+                RefreshMailUI()
+            end
+        elseif mailState.HandleMailError and mailState.HandleMailError(msg) then
+            -- Handled (unique / max carry count skipped cleanly)
         elseif type(msg) == "string" and not IsSecret(msg) and c and (GetTime() - (c.at or 0)) <= 3.0 then
             if SPELL_FAILED_CANT_BE_DISENCHANTED and msg == SPELL_FAILED_CANT_BE_DISENCHANTED and c.id then
                 EnsureDEDB()
@@ -2590,6 +2922,7 @@ deEventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         mailState.windDownAlerted = false
         mailState.windDownStopped = false
         mailState.lastWindDownSec = nil
+        mailState.ResetSkipped()
         StopBulkMail(nil, false)
         if deState.ClearBagFullAlert then deState.ClearBagFullAlert(true) end
         if SyncMailWatch then SyncMailWatch() end
@@ -2600,21 +2933,14 @@ deEventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         mailState.windDownAlerted = false
         mailState.windDownStopped = false
         mailState.lastWindDownSec = nil
+        mailState.ResetSkipped()
         StopBulkMail(nil, false)
         if deState.ClearBagFullAlert then deState.ClearBagFullAlert(true) end
         if SyncMailWatch then SyncMailWatch() end
 
     elseif event == "MAIL_INBOX_UPDATE" then
-        if mailState.open then
-            if mailState.running and not CheckMailBuffState() and not IsMailStoppedForWindDown() then
-                if mailState.windDown then
-                    mailState.sawInboxUpdate = true
-                elseif mailState.waitingUpdate then
-                    mailState.waitingUpdate = false
-                    ScheduleNextMailStep(0.38)
-                end
-            end
-            RefreshMailUI()
+        if mailState.HandleInboxUpdate then
+            mailState.HandleInboxUpdate()
         end
     end
 end)

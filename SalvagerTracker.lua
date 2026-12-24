@@ -9,7 +9,7 @@ local function GetAddonVersion()
     elseif GetAddOnMetadata then
         ver = GetAddOnMetadata(ADDON_NAME, "Version")
     end
-    return (type(ver) == "string" and ver ~= "") and ver or "5.0.3"
+    return (type(ver) == "string" and ver ~= "") and ver or "5.0.4"
 end
 
 local ADDON_VERSION = GetAddonVersion()

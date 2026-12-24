@@ -2865,7 +2865,7 @@ do
             table.insert(ui.excludedWidgets, durBtns[d])
         end
 
-        -- Line 1: ForeverForge-style value summary strip (BAGS + LISTED after 5% AH cut)
+        -- Line 1: Value summary strip (BAGS + LISTED after 5% AH cut)
         local valueStrip = CreateBackdropFrame("Frame", nil, postPanel)
         valueStrip:SetPoint("TOPLEFT", 0, -30)
         valueStrip:SetPoint("TOPRIGHT", 0, -30)
